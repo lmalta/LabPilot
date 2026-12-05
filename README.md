@@ -265,7 +265,14 @@ OLLAMA_URL=http://<ADRESSE_OLLAMA>:11434
 
 ### Home Assistant
 
-L'intégration Home Assistant utilise une URL et un jeton d'accès local. Les noms exacts des variables doivent correspondre à ceux de `.env.example` et du module de configuration.
+- `HOME_ASSISTANT_URL` définit l'URL de base du serveur Home Assistant. Renseigner directement l'URL finale, car les redirections HTTP sont refusées.
+- `HOME_ASSISTANT_TOKEN` contient le jeton d'accès utilisé dans l'en-tête `Authorization: Bearer`. Conserver sa valeur dans la configuration locale.
+
+Les URL `http://` et `https://` sont prises en charge. Avec HTTPS, le client Python conserve la vérification TLS standard du certificat et du nom du serveur. Utiliser HTTPS lorsque c'est possible pour chiffrer le transport du jeton.
+
+L'outil `etat_home_assistant` fonctionne strictement en lecture seule. Il appelle `GET /api/config` pour lire la version, puis `GET /api/states` pour lire les entités, avec un délai de 10 secondes par appel. La configuration doit être un objet contenant une version textuelle non vide. Les états doivent former une liste d'objets dont chaque `entity_id` contient un domaine et un identifiant non vides séparés par un point.
+
+Le résultat conserve les champs `disponible`, `version`, `nombre_entites` et `entites_par_domaine`. Les entités sont comptées et regroupées par domaine. Une liste vide donne un total de zéro. Un échec de l'un des appels ou d'une validation déclenche une erreur globale, sans résultat partiel.
 
 ### Proxmox
 
@@ -607,6 +614,8 @@ Exécuter les tests :
 python -m pytest -q
 ```
 
+Les tests unitaires Home Assistant utilisent un transport simulé pour vérifier les réponses nominales, les validations, les erreurs et le refus des redirections.
+
 Vérifier la syntaxe Python :
 
 ```bash
@@ -632,6 +641,10 @@ Exécuter les tests TypeScript :
 ```bash
 npm run test:ts
 ```
+
+La suite standard `npm test` inclut un test du contrat Python / TypeScript de Home Assistant, avec le transport HTTP et le client Ollama simulés. Après une erreur HTTP 503 de Home Assistant, il vérifie que le même processus Python exécute l'outil suivant et que les deux résultats arrivent dans l'ordre au client simulé.
+
+La validation de la phase 3.1 totalise 289 tests réussis, dont 249 en Python et 40 en TypeScript. La compilation et la vérification des types ont réussi. Les scénarios Home Assistant ont été validés hors réseau, sans essai sur un équipement réel.
 
 ### Vérifier les modifications Git
 
@@ -661,6 +674,16 @@ Un test réalisé contre un cluster réel doit être complété par des tests un
 ---
 
 ## 🛠️ Dépannage
+
+### Erreurs Home Assistant
+
+- **Configuration absente ou invalide** — vérifier la présence de l'URL et du jeton, ainsi que le format de l'URL et son protocole.
+- **HTTP 401 ou 403** — le code 401 indique un refus d'authentification. Le code 403 indique des permissions insuffisantes. Vérifier le jeton ou ses droits selon le cas.
+- **Autres erreurs HTTP, erreurs réseau ou délais dépassés** — le message distingue ces catégories. Vérifier la disponibilité du service et l'accessibilité de l'URL configurée.
+- **JSON ou structure invalide** — vérifier que l'URL pointe vers l'API Home Assistant et que les réponses contiennent la version et la liste d'entités attendues.
+- **Redirection refusée** — configurer l'URL finale. Le connecteur refuse toute redirection pour éviter de transmettre le jeton Bearer à une destination inattendue.
+
+Les messages d'erreur sont assainis. Ils omettent le jeton, l'URL de redirection, les réponses brutes et les détails des exceptions. Le pont Python renvoie l'erreur sous forme de résultat d'outil. L'orchestrateur peut ensuite poursuivre les autres appels du même tour.
 
 ### Variables Proxmox manquantes
 
@@ -787,6 +810,8 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
 - [x] Intégrer Home Assistant en lecture seule.
 - [x] Récupérer les informations de version de Home Assistant.
 - [x] Compter les entités et les répartir par domaine.
+- [x] Fiabiliser le connecteur Home Assistant. Valider la configuration et les réponses, assainir les erreurs et bloquer les redirections HTTP.
+- [x] Vérifier hors réseau le contrat Python / TypeScript de Home Assistant et la poursuite des appels après une erreur du connecteur.
 - [x] Ajouter l'outil Proxmox en lecture seule.
 - [x] Calculer les compteurs de machines par type et par état.
 - [x] Déclarer l'outil Proxmox dans le catalogue TypeScript.
