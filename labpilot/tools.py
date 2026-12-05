@@ -117,6 +117,14 @@ def adapter_resultat_nvd_cve(
             resultat["erreur"] = "reponse_invalide"
             return finaliser_resultat_connecteur_cve(resultat)
 
+        configurations = cve.get("configurations", [])
+        if (
+            not isinstance(configurations, list)
+            or any(not isinstance(configuration, dict) for configuration in configurations)
+        ):
+            resultat["erreur"] = "reponse_invalide"
+            return finaliser_resultat_connecteur_cve(resultat)
+
         preuves_structurees = [
             {
                 "source": "NVD",
@@ -132,6 +140,7 @@ def adapter_resultat_nvd_cve(
 
         avis_normalises.append({
             "identifiant": identifiant,
+            "configurations": configurations,
             "versions_affectees": [],
             "version_corrigee": None,
             "statut": "candidate",
@@ -688,8 +697,20 @@ def rechercher_cve(produit: str, version: str, limite: int = 20) -> dict:
         if any(not isinstance(reference, dict) for reference in references):
             return {"disponible": False, "erreur": "reponse_json_invalide", "cve": []}
 
+        configurations = cve.get("configurations", [])
+        if (
+            not isinstance(configurations, list)
+            or any(not isinstance(configuration, dict) for configuration in configurations)
+        ):
+            return {
+                "disponible": False,
+                "erreur": "reponse_json_invalide",
+                "cve": [],
+            }
+
         cves.append({
             "id": identifiant,
+            "configurations": configurations,
             "description": description,
             "score_cvss": cvss,
             "date_publication": cve.get("published"),

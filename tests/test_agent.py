@@ -1050,6 +1050,23 @@ def test_rechercher_cve_reponse_nvd_valide():
             {
                 "cve": {
                     "id": "CVE-2025-12345",
+                    "configurations": [
+                        {
+                            "nodes": [
+                                {
+                                    "operator": "OR",
+                                    "negate": False,
+                                    "cpeMatch": [
+                                        {
+                                            "vulnerable": True,
+                                            "criteria": "cpe:2.3:a:openbsd:openssh:9.8:*:*:*:*:*:*:*",
+                                            "matchCriteriaId": "test-123",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    ],
                     "descriptions": [
                         {"lang": "en", "value": "Example vulnerability"}
                     ],
@@ -1076,6 +1093,7 @@ def test_rechercher_cve_reponse_nvd_valide():
     assert resultat["source"] == "NVD"
     assert resultat["nombre_resultats"] == 1
     assert resultat["cve"][0]["id"] == "CVE-2025-12345"
+    assert len(resultat["cve"][0]["configurations"]) == 1
     assert resultat["cve"][0]["score_cvss"] == 8.1
     assert resultat["cve"][0]["applicabilite"] == "a_verifier"
     urlopen.assert_called_once()
@@ -1644,16 +1662,34 @@ def test_valider_resultat_connecteur_cve_accepte_source_indisponible():
 def test_adapter_resultat_nvd_cve_conserve_les_cve_comme_candidates():
     from labpilot.tools import adapter_resultat_nvd_cve
 
+    configurations = [
+        {
+            "nodes": [
+                {
+                    "operator": "OR",
+                    "negate": False,
+                    "cpeMatch": [
+                        {
+                            "vulnerable": True,
+                            "criteria": "cpe:2.3:a:nextcloud:nextcloud:35.0.2:*:*:*:*:*:*:*",
+                            "matchCriteriaId": "test-456",
+                        }
+                    ],
+                }
+            ]
+        }
+    ]
+
     resultat_nvd = {
         "disponible": True,
         "cve": [
             {
                 "id": "CVE-2026-12345",
                 "references": ["https://example.org/advisory"],
+                "configurations": configurations,
             }
         ],
     }
-
     resultat = adapter_resultat_nvd_cve(
         resultat_nvd,
         "Nextcloud",
@@ -1661,6 +1697,7 @@ def test_adapter_resultat_nvd_cve_conserve_les_cve_comme_candidates():
     )
 
     assert resultat["disponible"] is True
+    assert resultat["resultats"][0]["configurations"] == configurations
     assert resultat["erreur"] is None
     assert resultat["produit"] == "Nextcloud"
     assert resultat["version_detectee"] == "35.0.2"
