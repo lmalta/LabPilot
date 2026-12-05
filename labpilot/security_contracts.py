@@ -155,6 +155,17 @@ def valider_resultat_connecteur_cve(resultat: dict) -> bool:
         if not champs_obligatoires.issubset(avis):
             return False
 
+        if "configurations" in avis:
+            configurations = avis["configurations"]
+            if (
+                not isinstance(configurations, list)
+                or any(
+                    not isinstance(configuration, dict)
+                    for configuration in configurations
+                )
+            ):
+                return False
+
         if not isinstance(avis.get("identifiant"), str) or not avis["identifiant"].strip():
             return False
 

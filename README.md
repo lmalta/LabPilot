@@ -1010,6 +1010,43 @@ Pour Debian, un statut officiel `open` reste `potentiellement_affectee` : il ne 
 
 À ce stade, la recherche NVD par mots-clés classe toujours ses résultats comme `candidate` ; ses références documentaires ne constituent pas des preuves d'applicabilité.
 
+### Moteur d'applicabilité NVD (CPE)
+
+LabPilot dispose d'un premier moteur d'évaluation des configurations CPE retournées par l'API NVD 2.0. Il vise à déterminer si les critères techniques déclarés par NVD correspondent à un logiciel et à sa version installée.
+
+Les configurations NVD sont conservées dans les résultats de `rechercher_cve` et dans les avis normalisés produits par `adapter_resultat_nvd_cve`. Le contrat CVE accepte ce champ complémentaire sous la forme d'une liste de configurations.
+
+**Fonctionnement du moteur :**
+
+Le module `labpilot/nvd_applicability.py` expose la fonction `evaluer_applicabilite_nvd`, qui prend en entrée :
+- `cpe_cible` : CPE 2.3 du logiciel à examiner ;
+- `version_installee` : version réellement installée ;
+- `configurations` : configurations CPE fournies par NVD.
+
+L'évaluation prend notamment en compte :
+- les composants du CPE et les jokers `*` et `-` ;
+- les versions exactes et les bornes inclusives ou exclusives ;
+- les opérateurs logiques `AND` et `OR` ;
+- les nœuds imbriqués et les négations ;
+- les configurations alternatives fournies par NVD.
+
+**Résultats possibles :**
+
+- `correspondance` : les critères évaluables correspondent au logiciel et à sa version ;
+- `non_correspondance` : les critères évaluables ne correspondent pas ;
+- `indeterminee` : les informations sont absentes, invalides, contradictoires ou insuffisantes pour conclure.
+
+**Limites actuelles :**
+
+- Le moteur ne couvre pas encore l'intégralité de la grammaire et des règles de comparaison CPE 2.3.
+- La comparaison des versions est volontairement limitée aux formats numériques simples. Les versions spécifiques à Debian, RPM ou comportant des suffixes tels que `rc`, `beta` ou `ubuntu` restent indéterminées.
+- Les critères environnementaux (`vulnerable=false`) ne peuvent pas être évalués avec le seul CPE du logiciel cible.
+- Une correspondance CPE ne constitue pas une preuve indépendante de vulnérabilité.
+
+**Règle de sécurité :** le moteur ne confirme jamais directement une CVE. Une correspondance indique uniquement que les critères NVD correspondent au périmètre évalué. La confirmation nécessite toujours des preuves complémentaires cohérentes avec la version réellement installée.
+
+À ce stade, le moteur constitue une brique d'analyse indépendante. Son intégration dans le processus complet d'audit CVE reste à réaliser.
+
 **Systèmes spécialisés :**
 - TrueNAS est détecté séparément ; en l'absence de version produit fiable et de connecteur adapté, l'audit évite de traiter son noyau comme une version Debian générique.
 - Home Assistant OS est détecté séparément et ignoré par la recherche NVD générique tant qu'une source spécialisée n'est pas intégrée.
