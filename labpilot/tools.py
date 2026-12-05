@@ -6,8 +6,9 @@ import json
 import ssl
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from datetime import datetime, timedelta
+from http.client import HTTPException
 from labpilot.configuration import (
     HOME_ASSISTANT_URL,
     HOME_ASSISTANT_TOKEN,
@@ -253,45 +254,113 @@ def etat_ollama() -> dict:
     }
 
 
+class _RedirectionsHomeAssistantInterdites(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            return super().http_error_302(req, fp, code, msg, headers)
+        except ValueError:
+            # Une destination mal formée reste une redirection refusée.
+            raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp) from None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def etat_home_assistant() -> dict:
     if not HOME_ASSISTANT_URL or not HOME_ASSISTANT_TOKEN:
         raise RuntimeError(
             "La configuration Home Assistant est absente."
         )
 
+    try:
+        url = urlsplit(HOME_ASSISTANT_URL)
+        port = url.port
+    except ValueError:
+        raise RuntimeError("L'URL de Home Assistant est invalide.") from None
+
+    if (
+        url.scheme not in ("http", "https")
+        or not url.hostname
+        or port == 0
+        or url.username is not None
+        or "\\" in HOME_ASSISTANT_URL
+        or "?" in HOME_ASSISTANT_URL
+        or "#" in HOME_ASSISTANT_URL
+        or any(c.isspace() or not c.isprintable() for c in HOME_ASSISTANT_URL)
+    ):
+        raise RuntimeError("L'URL de Home Assistant est invalide.")
+
     base_url = HOME_ASSISTANT_URL.rstrip("/")
+    opener = urllib.request.build_opener(_RedirectionsHomeAssistantInterdites())
 
     def requete_api(chemin: str):
-        requete = urllib.request.Request(
-            f"{base_url}{chemin}",
-            headers={
-                "Authorization": f"Bearer {HOME_ASSISTANT_TOKEN}",
-                "Content-Type": "application/json",
-            },
-        )
+        try:
+            requete = urllib.request.Request(
+                f"{base_url}{chemin}",
+                headers={
+                    "Authorization": f"Bearer {HOME_ASSISTANT_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+            )
+            with opener.open(requete, timeout=10) as reponse:
+                return json.load(reponse)
+        except urllib.error.HTTPError as erreur:
+            if 300 <= erreur.code < 400:
+                erreur.close()
+                message = "Redirection HTTP refusée pour Home Assistant."
+            elif erreur.code == 401:
+                message = "Authentification Home Assistant refusée (HTTP 401)."
+            elif erreur.code == 403:
+                message = "Permissions Home Assistant insuffisantes (HTTP 403)."
+            else:
+                message = "Erreur HTTP lors de la consultation de Home Assistant."
+            raise RuntimeError(message) from None
+        except urllib.error.URLError as erreur:
+            if isinstance(erreur.reason, TimeoutError):
+                raise RuntimeError("Délai de réponse Home Assistant dépassé.") from None
+            raise RuntimeError("Connexion à Home Assistant impossible.") from None
+        except TimeoutError:
+            raise RuntimeError("Délai de réponse Home Assistant dépassé.") from None
+        except (OSError, HTTPException):
+            raise RuntimeError("Connexion à Home Assistant impossible.") from None
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            raise RuntimeError("Réponse JSON Home Assistant invalide.") from None
+        except ValueError:
+            raise RuntimeError("Requête Home Assistant invalide.") from None
 
-        with urllib.request.urlopen(requete, timeout=10) as reponse:
-            return json.load(reponse)
+    configuration = requete_api("/api/config")
+    if not isinstance(configuration, dict):
+        raise RuntimeError("Structure de la configuration Home Assistant invalide.")
 
-    try:
-        configuration = requete_api("/api/config")
-        entites = requete_api("/api/states")
-    except Exception as erreur:
-        # Ne pas propager les détails HTTP susceptibles de contenir
-        # des informations sensibles.
-        raise RuntimeError(
-            f"Impossible de consulter Home Assistant ({type(erreur).__name__})."
-        ) from None
+    version = configuration.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError("Version de Home Assistant absente ou invalide.")
+
+    entites = requete_api("/api/states")
+    if not isinstance(entites, list):
+        raise RuntimeError("Structure de la liste des entités Home Assistant invalide.")
+
+    domaines_entites = []
+    for entite in entites:
+        if not isinstance(entite, dict):
+            raise RuntimeError("Structure d'une entité Home Assistant invalide.")
+        entity_id = entite.get("entity_id")
+        if not isinstance(entity_id, str):
+            raise RuntimeError("Identifiant d'entité Home Assistant absent ou invalide.")
+        domaine, _, identifiant = entity_id.partition(".")
+        if not domaine.strip() or not identifiant.strip():
+            raise RuntimeError("Identifiant d'entité Home Assistant invalide.")
+        domaines_entites.append(domaine)
 
     domaines = {}
-
-    for entite in entites:
-        domaine = entite.get("entity_id", "inconnu").split(".", 1)[0]
+    for domaine in domaines_entites:
         domaines[domaine] = domaines.get(domaine, 0) + 1
 
     return {
         "disponible": True,
-        "version": configuration.get("version"),
+        "version": version,
         "nombre_entites": len(entites),
         "entites_par_domaine": dict(sorted(domaines.items())),
     }

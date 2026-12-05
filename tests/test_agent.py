@@ -202,91 +202,330 @@ def test_etat_ollama():
     }
 
 
-def test_etat_home_assistant():
-    reponses = [
-        {"version": "2026.9.2"},
-        [
+JETON_HOME_ASSISTANT_FICTIF = "jeton-fictif-home-assistant"
+DETAIL_HOME_ASSISTANT_FICTIF = "detail-interne-fictif-home-assistant"
+
+
+@pytest.fixture
+def http_home_assistant():
+    with (
+        patch("labpilot.tools.HOME_ASSISTANT_URL", "https://home-assistant.example"),
+        patch("labpilot.tools.HOME_ASSISTANT_TOKEN", JETON_HOME_ASSISTANT_FICTIF),
+        patch("labpilot.tools.urllib.request.OpenerDirector.open") as ouvrir,
+    ):
+        yield ouvrir
+
+
+def reponse_home_assistant(donnees):
+    from io import BytesIO
+
+    contenu = donnees if isinstance(donnees, bytes) else json.dumps(donnees).encode()
+    return BytesIO(contenu)
+
+
+def executer_etat_home_assistant():
+    return executer_outil(
+        {
+            "function": {
+                "name": "etat_home_assistant",
+                "arguments": {},
+            }
+        }
+    )
+
+
+def verifier_erreur_home_assistant(resultat, motif):
+    import re
+
+    assert resultat.get("erreur") == "RuntimeError", resultat
+    assert "disponible" not in resultat
+    message = resultat["message"]
+    assert JETON_HOME_ASSISTANT_FICTIF not in message
+    assert DETAIL_HOME_ASSISTANT_FICTIF not in message
+    assert re.search(motif, message, re.IGNORECASE), message
+
+
+@pytest.mark.parametrize("protocole", ["http", "https"])
+def test_etat_home_assistant(http_home_assistant, protocole):
+    url = f"{protocole}://home-assistant.example"
+    http_home_assistant.side_effect = [
+        reponse_home_assistant({"version": "2026.9.2"}),
+        reponse_home_assistant([
             {"entity_id": "sensor.temperature"},
             {"entity_id": "sensor.humidite"},
             {"entity_id": "light.salon"},
-        ],
+        ]),
     ]
 
-    def reponse_http(*args, **kwargs):
-        resultat = reponses.pop(0)
-
-        class Reponse:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                pass
-
-            def read(self):
-                return json.dumps(resultat).encode()
-
-        return Reponse()
-
-    with patch(
-        "labpilot.tools.urllib.request.urlopen",
-        side_effect=reponse_http,
-    ) as urlopen:
+    with patch("labpilot.tools.HOME_ASSISTANT_URL", url + "/"):
         resultat = etat_home_assistant()
 
     assert resultat == {
         "disponible": True,
         "version": "2026.9.2",
         "nombre_entites": 3,
-        "entites_par_domaine": {
-            "light": 1,
-            "sensor": 2,
-        },
+        "entites_par_domaine": {"light": 1, "sensor": 2},
+    }
+    requetes = [appel.args[0] for appel in http_home_assistant.call_args_list]
+    assert [requete.full_url for requete in requetes] == [
+        f"{url}/api/config",
+        f"{url}/api/states",
+    ]
+    assert [requete.get_method() for requete in requetes] == ["GET", "GET"]
+    assert [requete.get_header("Authorization") for requete in requetes] == [
+        f"Bearer {JETON_HOME_ASSISTANT_FICTIF}",
+        f"Bearer {JETON_HOME_ASSISTANT_FICTIF}",
+    ]
+    assert [appel.kwargs["timeout"] for appel in http_home_assistant.call_args_list] == [
+        10, 10,
+    ]
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["HOME_ASSISTANT_URL", "HOME_ASSISTANT_TOKEN"],
+    ids=["sans-url", "sans-jeton"],
+)
+def test_etat_home_assistant_configuration_absente(http_home_assistant, variable):
+    with patch(f"labpilot.tools.{variable}", None):
+        resultat = executer_etat_home_assistant()
+
+    verifier_erreur_home_assistant(resultat, r"configuration")
+    http_home_assistant.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "home-assistant.example", "https://", "https://hote invalide",
+        "ftp://home-assistant.example",
+        "https://compte-fictif@home-assistant.example",
+        "https://compte-fictif:mot-de-passe-fictif@home-assistant.example",
+        "https://home-assistant.example?option=fictive",
+        "https://home-assistant.example#fragment-fictif",
+        "https://home-assistant.example:abc",
+        "https://home-assistant.example:-1",
+        "https://home-assistant.example:0",
+        "https://home-assistant.example:65536",
+    ],
+    ids=[
+        "sans-protocole", "sans-hote", "hote-invalide", "protocole-interdit",
+        "utilisateur-integre", "mot-de-passe-integre", "parametres", "fragment",
+        "port-non-numerique", "port-negatif", "port-zero", "port-hors-plage",
+    ],
+)
+def test_etat_home_assistant_refuse_url_invalide(http_home_assistant, url):
+    http_home_assistant.side_effect = [
+        reponse_home_assistant({"version": "2026.9.2"}),
+        reponse_home_assistant([]),
+    ]
+
+    with patch("labpilot.tools.HOME_ASSISTANT_URL", url):
+        resultat = executer_etat_home_assistant()
+
+    http_home_assistant.assert_not_called()
+    verifier_erreur_home_assistant(resultat, r"Home Assistant")
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [{}, {"version": ""}, {"version": "   "}, {"version": 2026}, {"version": None}, []],
+    ids=[
+        "version-absente", "version-vide", "version-espaces",
+        "version-numerique", "version-null", "configuration-non-objet",
+    ],
+)
+def test_etat_home_assistant_refuse_configuration_invalide(
+    http_home_assistant, configuration,
+):
+    http_home_assistant.side_effect = [
+        reponse_home_assistant(configuration),
+        reponse_home_assistant([]),
+    ]
+
+    verifier_erreur_home_assistant(
+        executer_etat_home_assistant(), r"structure|version|réponse.*invalide",
+    )
+    http_home_assistant.assert_called_once()
+    assert http_home_assistant.call_args.args[0].full_url.endswith("/api/config")
+
+
+def test_etat_home_assistant_accepte_liste_vide(http_home_assistant):
+    http_home_assistant.side_effect = [
+        reponse_home_assistant({"version": "2026.9.2"}),
+        reponse_home_assistant([]),
+    ]
+
+    assert etat_home_assistant() == {
+        "disponible": True,
+        "version": "2026.9.2",
+        "nombre_entites": 0,
+        "entites_par_domaine": {},
     }
 
-    assert urlopen.call_count == 2
+
+@pytest.mark.parametrize(
+    "entites",
+    [
+        {},
+        None,
+        [DETAIL_HOME_ASSISTANT_FICTIF],
+        [{}],
+        [{"entity_id": ""}],
+        [{"entity_id": 42}],
+        [{"entity_id": DETAIL_HOME_ASSISTANT_FICTIF}],
+        [{"entity_id": ".temperature"}],
+        [{"entity_id": "sensor."}],
+        [{"entity_id": "   .temperature"}],
+        [{"entity_id": "sensor.   "}],
+    ],
+    ids=[
+        "objet-au-lieu-liste", "null-au-lieu-liste", "entite-non-objet",
+        "id-absent", "id-vide", "id-numerique", "id-sans-point",
+        "id-sans-domaine", "id-sans-identifiant", "domaine-espaces", "identifiant-espaces",
+    ],
+)
+def test_etat_home_assistant_refuse_etats_invalides(http_home_assistant, entites):
+    http_home_assistant.side_effect = [
+        reponse_home_assistant({"version": "2026.9.2"}),
+        reponse_home_assistant(entites),
+    ]
+
+    verifier_erreur_home_assistant(
+        executer_etat_home_assistant(), r"structure|entit|réponse.*invalide",
+    )
 
 
-def test_etat_home_assistant_erreur_http():
-    jeton_fictif = "JETON_SECRET_TEST"
+@pytest.mark.parametrize(
+    ("type_erreur", "motif"),
+    [
+        ("connexion", r"connexion|ConnectionError"),
+        ("reseau", r"connexion|réseau"),
+        ("timeout", r"timeout|délai"),
+        ("timeout-url", r"timeout|délai"),
+        ("401", r"\b401\b|authentification"),
+        ("403", r"\b403\b|permissions?|accès refusé"),
+    ],
+    ids=["connexion", "erreur-url", "timeout", "timeout-url", "http-401", "http-403"],
+)
+def test_etat_home_assistant_distingue_erreurs_http(
+    http_home_assistant, type_erreur, motif,
+):
+    from urllib.error import HTTPError, URLError
+
+    detail = f"{JETON_HOME_ASSISTANT_FICTIF} {DETAIL_HOME_ASSISTANT_FICTIF}"
+    erreurs = {
+        "connexion": ConnectionError(detail),
+        "reseau": URLError(detail),
+        "timeout": TimeoutError(detail),
+        "timeout-url": URLError(TimeoutError(detail)),
+        "401": HTTPError(
+            "https://home-assistant.example/api/config", 401, detail, {}, None,
+        ),
+        "403": HTTPError(
+            "https://home-assistant.example/api/config", 403, detail, {}, None,
+        ),
+    }
+    http_home_assistant.side_effect = erreurs[type_erreur]
+
+    verifier_erreur_home_assistant(executer_etat_home_assistant(), motif)
+    http_home_assistant.assert_called_once()
+
+
+def test_etat_home_assistant_refuse_json_invalide(http_home_assistant):
+    http_home_assistant.return_value = reponse_home_assistant(
+        f"{{{JETON_HOME_ASSISTANT_FICTIF} {DETAIL_HOME_ASSISTANT_FICTIF}".encode()
+    )
+
+    verifier_erreur_home_assistant(executer_etat_home_assistant(), r"json")
+    http_home_assistant.assert_called_once()
+
+
+@pytest.mark.parametrize("statut", [500, 503])
+def test_etat_home_assistant_erreur_serveur_sans_fuite(http_home_assistant, statut):
+    from urllib.error import HTTPError
+
+    detail = f"{JETON_HOME_ASSISTANT_FICTIF} {DETAIL_HOME_ASSISTANT_FICTIF}"
+    with reponse_home_assistant({"detail": detail}) as corps:
+        http_home_assistant.side_effect = HTTPError(
+            "https://home-assistant.example/api/config", statut, detail, {}, corps,
+        )
+        verifier_erreur_home_assistant(executer_etat_home_assistant(), r"http")
+
+    http_home_assistant.assert_called_once()
+
+
+@pytest.mark.parametrize("statut", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    ("chemin", "destination"),
+    [
+        ("/api/config", "https://home-assistant.example/ailleurs"),
+        ("/api/config", "https://autre-hote.example/ailleurs"),
+        ("/api/states", "http://home-assistant.example/ailleurs"),
+    ],
+    ids=["meme-hote", "autre-hote", "https-vers-http"],
+)
+def test_etat_home_assistant_refuse_redirection(statut, chemin, destination):
+    from email.message import Message
+    from urllib.response import addinfourl
+
+    base_url = "https://home-assistant.example"
+    appels = []
+
+    def transport_simule(_gestionnaire, _connexion, requete, **_options):
+        appels.append((requete.full_url, requete.get_header("Authorization")))
+        entetes = Message()
+        if requete.full_url == f"{base_url}{chemin}":
+            entetes["Location"] = destination
+            code, corps = statut, b""
+        else:
+            code = 200
+            urls_configuration = {f"{base_url}/api/config"}
+            if chemin == "/api/config":
+                urls_configuration.add(destination)
+            corps = (
+                {"version": "2026.9.2"} if requete.full_url in urls_configuration else []
+            )
+        reponse = addinfourl(
+            reponse_home_assistant(corps), entetes, requete.full_url, code,
+        )
+        reponse.msg = "Réponse simulée"
+        return reponse
 
     with (
-        patch("labpilot.tools.HOME_ASSISTANT_URL", "http://home-assistant"),
-        patch("labpilot.tools.HOME_ASSISTANT_TOKEN", jeton_fictif),
+        patch("labpilot.tools.HOME_ASSISTANT_URL", base_url),
+        patch("labpilot.tools.HOME_ASSISTANT_TOKEN", JETON_HOME_ASSISTANT_FICTIF),
+        patch("urllib.request._opener", None),
+        patch("urllib.request.getproxies", return_value={}),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
-            side_effect=ConnectionError(jeton_fictif),
+            "urllib.request.AbstractHTTPHandler.do_open",
+            autospec=True,
+            side_effect=transport_simule,
         ),
     ):
-        resultat = executer_outil(
-            {
-                "function": {
-                    "name": "etat_home_assistant",
-                    "arguments": {},
-                }
-            }
-        )
+        resultat = executer_etat_home_assistant()
 
-    assert resultat["erreur"] == "RuntimeError"
-    assert jeton_fictif not in resultat["message"]
+    bearer = f"Bearer {JETON_HOME_ASSISTANT_FICTIF}"
+    appels_attendus = [(f"{base_url}/api/config", bearer)]
+    if chemin == "/api/states":
+        appels_attendus.append((f"{base_url}/api/states", bearer))
+    assert appels == appels_attendus
+    verifier_erreur_home_assistant(resultat, r"http|redirection")
 
 
-def test_etat_home_assistant_configuration_absente():
-    with (
-        patch("labpilot.tools.HOME_ASSISTANT_URL", None),
-        patch("labpilot.tools.HOME_ASSISTANT_TOKEN", None),
-        patch("labpilot.tools.urllib.request.urlopen") as urlopen,
-    ):
-        resultat = executer_outil(
-            {
-                "function": {
-                    "name": "etat_home_assistant",
-                    "arguments": {},
-                }
-            }
-        )
+def test_etat_home_assistant_echec_second_appel(http_home_assistant):
+    http_home_assistant.side_effect = [
+        reponse_home_assistant({"version": "2026.9.2"}),
+        TimeoutError(f"{JETON_HOME_ASSISTANT_FICTIF} {DETAIL_HOME_ASSISTANT_FICTIF}"),
+    ]
 
-    assert resultat["erreur"] == "RuntimeError"
-    urlopen.assert_not_called()
+    resultat = executer_etat_home_assistant()
+
+    verifier_erreur_home_assistant(resultat, r"timeout|délai")
+    assert "version" not in resultat
+    assert "nombre_entites" not in resultat
+    assert http_home_assistant.call_args_list[1].args[0].full_url.endswith("/api/states")
+    assert http_home_assistant.call_count == 2
 
 
 def test_etat_proxmox():
