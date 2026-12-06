@@ -7,6 +7,7 @@ load_dotenv()
 
 # Configuration d'Ollama
 OLLAMA_URL = os.getenv("OLLAMA_URL")
+OLLAMA_ALLOWED_ENDPOINTS = os.getenv("OLLAMA_ALLOWED_ENDPOINTS")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL")
 
 # Configuration de Home Assistant

@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import processusEnfants from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -53,14 +54,17 @@ test("une erreur Home Assistant traverse le pont et laisse Python exécuter l'ou
   const lancement = contexte.mock.method(
     processusEnfants,
     "spawn",
-    (commande: string, argumentsPython: string[]) => {
-      assert.equal(commande, ".venv/bin/python");
+    (commande: string, argumentsPython: string[], options: { cwd: string }) => {
+      const racine = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+      assert.equal(commande, fileURLToPath(new URL("../../.venv/bin/python", import.meta.url)));
+      assert.equal(options.cwd, racine);
       assert.deepEqual(argumentsPython, ["-m", "labpilot.bridge"]);
       assert.equal(fermeture, undefined, "Un seul processus Python doit être lancé.");
       const processus = spawn(
         commande,
         ["-c", demarragePython, jetonFictif, motifFictif, corpsFictif],
         {
+          cwd: options.cwd,
           env: {
             PYTHON_DOTENV_DISABLED: "1",
             PYTHONDONTWRITEBYTECODE: "1",

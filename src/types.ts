@@ -39,6 +39,9 @@ export interface ToolCall {
 export interface ToolParameter {
   type: string;
   description?: string;
+  minimum?: number;
+  maximum?: number;
+  default?: boolean;
 }
 
 export interface ToolDefinition {
@@ -50,6 +53,7 @@ export interface ToolDefinition {
       type: "object";
       properties: Record<string, ToolParameter>;
       required: string[];
+      additionalProperties?: boolean;
     };
   };
 }

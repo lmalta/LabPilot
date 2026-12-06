@@ -1,11 +1,15 @@
-import json
-import urllib.request
-
-from .configuration import OLLAMA_MODEL, OLLAMA_URL
+from .configuration import OLLAMA_ALLOWED_ENDPOINTS, OLLAMA_MODEL, OLLAMA_URL
+from .ollama_securite import _echanger, _refuser, autoriser_origine, preparer_connexion
 from .tools import DEFINITIONS_OUTILS
 
 
+def valider_configuration_ollama():
+    return autoriser_origine(OLLAMA_URL, OLLAMA_ALLOWED_ENDPOINTS)
+
+
 def interroger_ollama(messages: list[dict[str, str]]) -> dict:
+    origine = valider_configuration_ollama()
+    plan = preparer_connexion(origine)
     payload = {
         "model": OLLAMA_MODEL,
         "messages": messages,
@@ -13,15 +17,7 @@ def interroger_ollama(messages: list[dict[str, str]]) -> dict:
         "stream": False,
         "think": False,
     }
-
-    request = urllib.request.Request(
-        f"{OLLAMA_URL}/api/chat",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-
-    with urllib.request.urlopen(request) as response:
-        result = json.loads(response.read().decode("utf-8"))
-
-    return result["message"]
+    resultat = _echanger(origine, plan, "chat", payload)
+    if not isinstance(resultat, dict) or not isinstance(resultat.get("message"), dict):
+        _refuser("ollama_reponse_invalide")
+    return resultat["message"]

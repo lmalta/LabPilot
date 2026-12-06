@@ -19,6 +19,10 @@ const outilsAttendus = [
   "etat_proxmox",
   "inventaire_os_proxmox",
   "rechercher_cve",
+  "etat_reseau_local",
+  "inventaire_reseau_noeud_proxmox",
+  "inventaire_reseau_invite_proxmox",
+  "audit_mac_proxmox",
 ];
 
 test("l'outil heure_actuelle est correctement défini", () => {
@@ -94,11 +98,129 @@ test("l'outil etat_proxmox est correctement défini", () => {
   assert.equal(outil.function.parameters.type, "object");
 });
 
-test("le catalogue contient exactement les neuf outils attendus", () => {
+test("le catalogue contient exactement les treize outils attendus sans doublon", () => {
   assert.deepEqual(
     definitionsOutils.map((outil) => outil.function.name),
     outilsAttendus,
   );
+});
+
+test("les quatre schémas réseau reprennent les paramètres du catalogue Python", () => {
+  const schemas = {
+    etat_reseau_local: { properties: {}, required: [] },
+    inventaire_reseau_noeud_proxmox: {
+      properties: { noeud: { type: "string", description: "Nom du nœud Proxmox visible." } },
+      required: ["noeud"],
+    },
+    inventaire_reseau_invite_proxmox: {
+      properties: {
+        vmid: {
+          type: "integer", minimum: 1, maximum: 9007199254740991,
+          description: "Identifiant entier strictement positif de l’invité.",
+        },
+        observer: {
+          type: "boolean", default: false,
+          description: "Demande explicitement l’observation des interfaces.",
+        },
+      },
+      required: ["vmid"],
+    },
+    audit_mac_proxmox: { properties: {}, required: [] },
+  };
+
+  for (const [nom, schema] of Object.entries(schemas)) {
+    const outil = definitionsOutils.find((definition) => definition.function.name === nom);
+    assert.ok(outil);
+    assert.deepEqual(outil.function.parameters, {
+      type: "object", ...schema, additionalProperties: false,
+    });
+  }
+});
+
+const nomInvite = "inventaire_reseau_invite_proxmox";
+const nomNoeud = "inventaire_reseau_noeud_proxmox";
+
+test("les paramètres réseau invalides sont refusés avant le pont", async () => {
+  const pont = {
+    async executer(): Promise<ToolResult> {
+      assert.fail("Un appel invalide a atteint le pont.");
+    },
+  };
+  const cas: ToolExecution[] = [
+    { name: "etat_reseau_local", arguments: { observer: true } },
+    { name: "audit_mac_proxmox", arguments: { delai: 1 } },
+    { name: "audit_mac_proxmox", arguments: { concurrence: 4 } },
+    { name: nomNoeud, arguments: {} },
+    { name: nomNoeud, arguments: { noeud: "pve-exemple", observer: true } },
+    { name: nomInvite, arguments: {} },
+    { name: nomInvite, arguments: { vmid: 101, noeud: "pve-exemple" } },
+    ...["", ".", "..", "pve/exemple", "n".repeat(254), "pve-exemple\n", "nœud", 2].map(
+      (noeud) => ({ name: nomNoeud, arguments: { noeud } }),
+    ),
+    ...[true, false, "101", null, 0, -1, 101.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN].map(
+      (vmid) => ({ name: nomInvite, arguments: { vmid } }),
+    ),
+    ...[0, 1, "true", null, undefined].map(
+      (observer) => ({ name: nomInvite, arguments: { vmid: 101, observer } }),
+    ),
+  ];
+
+  for (const execution of cas) {
+    const resultat = await executerOutil(pont, execution);
+    assert.equal(resultat.success, false);
+    assert.equal(resultat.error?.type, "ParametresInvalides");
+  }
+});
+
+test("les outils réseau transmettent les arguments et préservent les résultats structurés", async () => {
+  const appels: ToolExecution[] = [];
+  const reponse: ToolResult = {
+    success: true,
+    result: { statut: "partielle", diagnostics: [{ code: "permissions" }] },
+  };
+  const pont = {
+    async executer(execution: ToolExecution): Promise<ToolResult> {
+      appels.push(execution);
+      return reponse;
+    },
+  };
+
+  const argumentsSansObservation = { vmid: 101.0 };
+  for (const execution of [
+    { name: "etat_reseau_local", arguments: {} },
+    { name: nomNoeud, arguments: { noeud: "pve.exemple_1" } },
+    { name: nomInvite, arguments: argumentsSansObservation },
+    { name: nomInvite, arguments: { vmid: Number.MAX_SAFE_INTEGER, observer: true } },
+    { name: nomInvite, arguments: { vmid: 101, observer: false } },
+  ]) {
+    assert.equal(await executerOutil(pont, execution), reponse);
+  }
+
+  assert.deepEqual(argumentsSansObservation, { vmid: 101 });
+  assert.deepEqual(appels, [
+    { name: "etat_reseau_local", arguments: {} },
+    { name: nomNoeud, arguments: { noeud: "pve.exemple_1" } },
+    { name: nomInvite, arguments: { vmid: 101, observer: false } },
+    { name: nomInvite, arguments: { vmid: Number.MAX_SAFE_INTEGER, observer: true } },
+    { name: nomInvite, arguments: { vmid: 101, observer: false } },
+  ]);
+});
+
+test("un audit MAC explicite transmet les diagnostics assainis du pont", async () => {
+  const appels: ToolExecution[] = [];
+  const reponse: ToolResult = {
+    success: false,
+    error: { type: "RuntimeError", message: "La collecte interne des adresses MAC Proxmox a échoué." },
+  };
+  const pont = {
+    async executer(execution: ToolExecution): Promise<ToolResult> {
+      appels.push(execution);
+      return reponse;
+    },
+  };
+  const appel = { name: "audit_mac_proxmox", arguments: {} };
+  assert.equal(await executerOutil(pont, appel), reponse);
+  assert.deepEqual(appels, [appel]);
 });
 
 test("une exécution d'outil peut contenir des arguments", () => {

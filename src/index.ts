@@ -1,34 +1,16 @@
 import { mkdirSync } from "node:fs";
-import { OLLAMA_MODEL, OLLAMA_URL } from "./configuration.js";
+import { OLLAMA_MODEL } from "./configuration.js";
 import { DepotConversationsSQLite } from "./depot-conversations-sqlite.js";
-import { OllamaClient } from "./ollama.js";
+import { OllamaClient, validerConfigurationOllama } from "./ollama.js";
 import { Orchestrateur } from "./orchestrateur.js";
 import { PontPython } from "./pont-python.js";
 import { ServiceConversations } from "./service-conversations.js";
 import { lancerTerminal } from "./terminal.js";
 
 async function main(): Promise<void> {
-  if (
-    OLLAMA_URL.includes("<") ||
-    OLLAMA_MODEL.includes("<") ||
-    OLLAMA_URL.trim() === "" ||
-    OLLAMA_MODEL.trim() === ""
-  ) {
-    throw new Error(
-      "Configuration Ollama invalide. Vérifie OLLAMA_URL et OLLAMA_MODEL dans .env.",
-    );
-  }
-
-  let url: URL;
-
-  try {
-    url = new URL(OLLAMA_URL);
-  } catch {
-    throw new Error("OLLAMA_URL doit être une URL valide.");
-  }
-
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("OLLAMA_URL doit utiliser HTTP ou HTTPS.");
+  validerConfigurationOllama();
+  if (OLLAMA_MODEL.includes("<") || OLLAMA_MODEL.trim() === "") {
+    throw new Error("Modèle Ollama invalide. Vérifie OLLAMA_MODEL dans .env.");
   }
 
   mkdirSync("data", { recursive: true });
@@ -52,7 +34,7 @@ async function main(): Promise<void> {
 main().catch((erreur: unknown) => {
   console.error(
     "Impossible de démarrer LabPilot :",
-    erreur instanceof Error ? erreur.message : erreur,
+    erreur instanceof Error ? erreur.message : "Erreur inattendue.",
   );
   process.exitCode = 1;
 });

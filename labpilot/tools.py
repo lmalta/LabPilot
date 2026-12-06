@@ -15,6 +15,7 @@ from labpilot.configuration import (
     PROXMOX_TOKEN_ID,
     PROXMOX_TOKEN_SECRET,
 )
+from labpilot.ollama_securite import _echanger, _refuser, preparer_connexion
 from labpilot.proxmox_http import ErreurProxmox, TransportProxmox
 from labpilot.security_connectors import (
     identifier_systeme,
@@ -223,34 +224,34 @@ def etat_gpu() -> list[dict]:
     return gpu
 
 
+def _noms_modeles_ollama(reponse):
+    modeles = reponse.get("models") if isinstance(reponse, dict) else None
+    if not isinstance(modeles, list) or any(
+        not isinstance(modele, dict) or not isinstance(modele.get("name"), str)
+        for modele in modeles
+    ):
+        _refuser("ollama_reponse_invalide")
+    return [modele["name"] for modele in modeles]
+
+
 def etat_ollama() -> dict:
-    base_url = "http://127.0.0.1:11434"
+    # Le client conversationnel importe lui-même le catalogue de ce module.
+    from labpilot.ollama import valider_configuration_ollama
 
-    with urllib.request.urlopen(
-        f"{base_url}/api/version",
-        timeout=5,
-    ) as reponse:
-        version = json.load(reponse)["version"]
+    origine = valider_configuration_ollama()
+    plan = preparer_connexion(origine)
+    reponse = _echanger(origine, plan, "version", delai=5)
+    version = reponse.get("version") if isinstance(reponse, dict) else None
+    if not isinstance(version, str):
+        _refuser("ollama_reponse_invalide")
 
-    with urllib.request.urlopen(
-        f"{base_url}/api/tags",
-        timeout=5,
-    ) as reponse:
-        modeles = json.load(reponse)["models"]
-
-    with urllib.request.urlopen(
-        f"{base_url}/api/ps",
-        timeout=5,
-    ) as reponse:
-        modeles_actifs = json.load(reponse)["models"]
-
+    modeles = _noms_modeles_ollama(_echanger(origine, plan, "tags", delai=5))
+    modeles_actifs = _noms_modeles_ollama(_echanger(origine, plan, "ps", delai=5))
     return {
         "disponible": True,
         "version": version,
-        "modeles": [modele["name"] for modele in modeles],
-        "modeles_actifs": [
-            modele["name"] for modele in modeles_actifs
-        ],
+        "modeles": modeles,
+        "modeles_actifs": modeles_actifs,
     }
 
 
@@ -1051,6 +1052,31 @@ def audit_cve_proxmox(limite_par_machine: int = 20) -> dict:
     }
 
 
+def etat_reseau_local() -> dict:
+    from labpilot.reseau_local import etat_reseau_local as collecter
+
+    return collecter()
+
+
+def inventaire_reseau_noeud_proxmox(noeud: str) -> dict:
+    # Le collecteur importe ce module pour la configuration Proxmox.
+    from labpilot.reseau_proxmox import inventaire_reseau_noeud_proxmox as collecter
+
+    return collecter(noeud)
+
+
+def inventaire_reseau_invite_proxmox(vmid: int, observer: bool = False) -> dict:
+    from labpilot.reseau_proxmox import inventaire_reseau_invite_proxmox as collecter
+
+    return collecter(vmid, observer=observer)
+
+
+def audit_mac_proxmox() -> dict:
+    from labpilot.audit_mac_proxmox import audit_mac_proxmox as auditer
+
+    return auditer()
+
+
 OUTILS = {
     "heure_actuelle": heure_actuelle,
     "heure_dans": heure_dans,
@@ -1062,6 +1088,10 @@ OUTILS = {
     "inventaire_os_proxmox": inventaire_os_proxmox,
     "rechercher_cve": rechercher_cve,
     "audit_cve_proxmox": audit_cve_proxmox,
+    "etat_reseau_local": etat_reseau_local,
+    "inventaire_reseau_noeud_proxmox": inventaire_reseau_noeud_proxmox,
+    "inventaire_reseau_invite_proxmox": inventaire_reseau_invite_proxmox,
+    "audit_mac_proxmox": audit_mac_proxmox,
 }
 
 DEFINITIONS_OUTILS = [
@@ -1245,6 +1275,94 @@ DEFINITIONS_OUTILS = [
                     },
                 },
                 "required": [],
+            },
+        },
+    },
+
+    {
+        "type": "function",
+        "function": {
+            "name": "etat_reseau_local",
+            "description": (
+                "Consulte en lecture seule les interfaces, adresses et routes observées dans "
+                "l’espace réseau du processus LabPilot. Une collecte partielle conserve les données exploitables "
+                "et indique les limites rencontrées."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inventaire_reseau_noeud_proxmox",
+            "description": (
+                "Consulte le réseau d’un nœud Proxmox visible en lecture seule. Distingue "
+                "la configuration et les relations déclarées de l’activité rapportée. Une "
+                "collecte partielle conserve les sections exploitables et signale leurs limites."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "noeud": {
+                        "type": "string",
+                        "description": "Nom du nœud Proxmox visible.",
+                    },
+                },
+                "required": ["noeud"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inventaire_reseau_invite_proxmox",
+            "description": (
+                "Consulte en lecture seule la configuration réseau déclarée d’une VM QEMU ou "
+                "d’un conteneur LXC visible. L’observation des interfaces d’un invité actif "
+                "est facultative et doit être demandée explicitement. Les données déclarées "
+                "et observées restent distinctes. Une collecte partielle conserve les données exploitables."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "vmid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2**53 - 1,
+                        "description": "Identifiant entier strictement positif de l’invité.",
+                    },
+                    "observer": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "Demande explicitement l’observation des interfaces.",
+                    },
+                },
+                "required": ["vmid"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "audit_mac_proxmox",
+            "description": (
+                "Recherche en lecture seule les MAC dupliquées dans les configurations déclarées "
+                "des VM QEMU et conteneurs LXC visibles, y compris arrêtés. La collecte est "
+                "bornée et une restitution partielle couvre uniquement les données exploitables. "
+                "Un doublon déclaré ne prouve aucun conflit réseau réel ni un domaine L2 commun."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
             },
         },
     },

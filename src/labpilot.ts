@@ -182,4 +182,84 @@ export const definitionsOutils: ToolDefinition[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "etat_reseau_local",
+      description:
+        "Consulte en lecture seule les interfaces, adresses et routes observées dans " +
+        "l’espace réseau du processus LabPilot. Une collecte partielle conserve les données exploitables " +
+        "et indique les limites rencontrées.",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "inventaire_reseau_noeud_proxmox",
+      description:
+        "Consulte le réseau d’un nœud Proxmox visible en lecture seule. Distingue " +
+        "la configuration et les relations déclarées de l’activité rapportée. Une " +
+        "collecte partielle conserve les sections exploitables et signale leurs limites.",
+      parameters: {
+        type: "object",
+        properties: {
+          noeud: { type: "string", description: "Nom du nœud Proxmox visible." },
+        },
+        required: ["noeud"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "inventaire_reseau_invite_proxmox",
+      description:
+        "Consulte en lecture seule la configuration réseau déclarée d’une VM QEMU ou " +
+        "d’un conteneur LXC visible. L’observation des interfaces d’un invité actif " +
+        "est facultative et doit être demandée explicitement. Les données déclarées " +
+        "et observées restent distinctes. Une collecte partielle conserve les données exploitables.",
+      parameters: {
+        type: "object",
+        properties: {
+          vmid: {
+            type: "integer",
+            minimum: 1,
+            maximum: Number.MAX_SAFE_INTEGER,
+            description: "Identifiant entier strictement positif de l’invité.",
+          },
+          observer: {
+            type: "boolean",
+            default: false,
+            description: "Demande explicitement l’observation des interfaces.",
+          },
+        },
+        required: ["vmid"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "audit_mac_proxmox",
+      description:
+        "Sur demande explicite, recherche en lecture seule les MAC dupliquées dans les " +
+        "configurations déclarées des VM QEMU et conteneurs LXC visibles, y compris arrêtés. " +
+        "La collecte est bornée et une restitution partielle couvre uniquement les données exploitables. " +
+        "Un doublon déclaré ne prouve aucun conflit réseau réel ni un domaine L2 commun.",
+      parameters: {
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+    },
+  },
 ];

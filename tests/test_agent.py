@@ -125,9 +125,10 @@ def test_etat_gpu_erreur_nvidia_smi():
 
 
 def test_etat_ollama_erreur():
-    with patch(
-        "labpilot.tools.urllib.request.urlopen",
-        side_effect=ConnectionError("Ollama est inaccessible"),
+    with (
+        patch("labpilot.ollama.OLLAMA_URL", "http://127.0.0.1:11434"),
+        patch("labpilot.ollama.OLLAMA_ALLOWED_ENDPOINTS", "http://127.0.0.1:11434"),
+        patch("labpilot.ollama_securite.socket.socket", side_effect=ConnectionError("détail fictif")),
     ):
         resultat = executer_outil(
             {
@@ -139,66 +140,35 @@ def test_etat_ollama_erreur():
         )
 
     assert resultat == {
-        "erreur": "ConnectionError",
-        "message": "Ollama est inaccessible",
+        "erreur": "ErreurOllama",
+        "message": "La connexion à Ollama a échoué.",
     }
 
 
 def test_etat_ollama():
+    url = "http://127.0.0.1:11434"
     reponses = [
         {"version": "0.34.2"},
-        {
-            "models": [
-                {"name": "qwen3-vl:8b"},
-                {"name": "qwen3:14b"},
-                {"name": "qwen3:8b"},
-            ]
-        },
-        {
-            "models": [
-                {"name": "qwen3:8b"},
-            ]
-        },
+        {"models": [{"name": "qwen3-vl:8b"}, {"name": "qwen3:14b"}, {"name": "qwen3:8b"}]},
+        {"models": [{"name": "qwen3:8b"}]},
     ]
-
-    def reponse_http(*args, **kwargs):
-        reponse = reponses.pop(0)
-
-        class Reponse:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                pass
-
-            def read(self):
-                return json.dumps(reponse).encode()
-
-        return Reponse()
-
-    with patch(
-        "labpilot.tools.urllib.request.urlopen",
-        side_effect=reponse_http,
-    ) as urlopen:
+    with (
+        patch("labpilot.ollama.OLLAMA_URL", url),
+        patch("labpilot.ollama.OLLAMA_ALLOWED_ENDPOINTS", url),
+        patch("labpilot.tools._echanger", side_effect=reponses) as echanger,
+    ):
         resultat = etat_ollama()
 
-    assert [appel.args[0] for appel in urlopen.call_args_list] == [
-        "http://127.0.0.1:11434/api/version",
-        "http://127.0.0.1:11434/api/tags",
-        "http://127.0.0.1:11434/api/ps",
-    ]
-
+    appels = echanger.call_args_list
+    assert [appel.args[2] for appel in appels] == ["version", "tags", "ps"]
+    assert all(appel.kwargs == {"delai": 5} for appel in appels)
+    assert all(appel.args[0] is appels[0].args[0] for appel in appels)
+    assert all(appel.args[1] is appels[0].args[1] for appel in appels)
     assert resultat == {
         "disponible": True,
         "version": "0.34.2",
-        "modeles": [
-            "qwen3-vl:8b",
-            "qwen3:14b",
-            "qwen3:8b",
-        ],
-        "modeles_actifs": [
-            "qwen3:8b",
-        ],
+        "modeles": ["qwen3-vl:8b", "qwen3:14b", "qwen3:8b"],
+        "modeles_actifs": ["qwen3:8b"],
     }
 
 
