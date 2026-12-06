@@ -1,6 +1,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import processusEnfants from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 
 import { definitionsOutils } from "../src/labpilot.js";
 import type { ToolExecution, ToolResult } from "../src/types.js";
@@ -325,4 +327,51 @@ test("le pont Python signale l arrêt du processus pendant une exécution", asyn
     execution,
     /Le processus Python a été arrêté pendant une exécution\./,
   );
+});
+test("le pont masque une ligne JSON invalide et accepte la requête suivante", {
+  timeout: 10_000,
+}, async (contexte) => {
+  const script = `
+import json
+import sys
+
+for numero, ligne in enumerate(sys.stdin):
+    json.loads(ligne)
+    if numero == 0:
+        print('{"result": NaN, "texte": "marqueur-confidentiel-fictif"}', flush=True)
+    else:
+        print(json.dumps({"success": True, "result": "réponse suivante"}), flush=True)
+`;
+
+  const spawn = processusEnfants.spawn;
+  const lancement = contexte.mock.method(
+    processusEnfants,
+    "spawn",
+    (commande: string, argumentsPython: string[]) => {
+      assert.deepEqual(argumentsPython, ["-m", "labpilot.bridge"]);
+      return spawn(commande, ["-c", script], {
+        env: { PYTHONDONTWRITEBYTECODE: "1" },
+        timeout: 5_000,
+      });
+    },
+  );
+  syncBuiltinESMExports();
+
+  const pont = new PontPython();
+  const requete = { name: "heure_actuelle", arguments: {} };
+  try {
+    pont.démarrer();
+    await assert.rejects(pont.executer(requete), {
+      message: "La réponse Python n est pas un JSON valide.",
+    });
+    assert.deepEqual(await pont.executer(requete), {
+      success: true,
+      result: "réponse suivante",
+    });
+    assert.equal(lancement.mock.callCount(), 1);
+  } finally {
+    pont.arrêter();
+    lancement.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

@@ -349,6 +349,8 @@ Il utilise l'API Proxmox VE et le **QEMU Guest Agent** de chaque VM. Les informa
 
 L'outil fonctionne en lecture seule. Si l'agent invité ne répond pas, si les informations sont invalides ou si l'OS ne peut pas être identifié, le résultat indique un état de collecte approprié.
 
+Si la liste des ressources du cluster ne peut pas être chargée, l'outil retourne une erreur globale. Si une requête échoue pour une VM, l'inventaire continue pour les autres VM. La VM concernée conserve son champ `etat_collecte` et reçoit un `diagnostic_collecte` avec un code et un message assaini.
+
 **Limites actuelles :**
 
 - seules les VM QEMU en fonctionnement sont prises en compte ;
@@ -718,23 +720,24 @@ Vérifier :
 
 Ne pas désactiver la validation TLS pour contourner l'erreur.
 
-### Erreur d'authentification ou de permissions
+### Erreurs de consultation Proxmox
 
-Vérifier :
+Les requêtes Proxmox authentifiées utilisent HTTPS avec vérification du certificat et du nom d'hôte. Le délai est de 10 secondes par requête. Toute redirection est refusée avant l'envoi d'une autre requête.
 
-- l'identifiant complet du token ;
-- la valeur du secret dans le fichier local ;
-- le fait que le token existe et n'a pas été révoqué ;
-- l'utilisateur auquel le token appartient ;
-- le mode de séparation des privilèges ;
-- le rôle et le chemin de l'ACL ;
-- les permissions effectives sur les ressources interrogées.
+| Diagnostic | Vérification |
+| --- | --- |
+| HTTP 401 — authentification refusée | Vérifier l'identifiant complet du token, sa validité et sa configuration locale. |
+| HTTP 403 — permissions insuffisantes | Vérifier les droits effectifs du compte et du token, le rôle et le chemin de l'ACL. |
+| Délai dépassé ou connexion impossible | Vérifier la joignabilité du serveur et sa disponibilité. |
+| CA absent ou illisible, ou validation TLS en échec | Vérifier le fichier du CA, le certificat serveur, le nom d'hôte et l'horloge. |
+| Redirection HTTP refusée | Configurer directement l'URL HTTPS de l'API qui sert les requêtes. |
+| Réponse JSON ou structure invalide | Vérifier que l'URL dessert bien l'API Proxmox et que la réponse respecte le format attendu. |
 
-Ne pas résoudre une erreur de permission en attribuant automatiquement des droits d'administrateur.
+Les diagnostics excluent les identifiants du token, les corps de réponse et les en-têtes reçus. Le transport refuse les constantes JSON non conformes. Le pont rejette une ligne de réponse invalide avec un message fixe et reste disponible pour la requête suivante. La suite standard vérifie ces comportements hors réseau.
 
 ### Nœud hors ligne et état `unknown`
 
-Un nœud indisponible peut empêcher de déterminer l'état actuel de ses machines. `unknown` indique une information non disponible ou non déterminable ; cela ne signifie pas que la machine est arrêtée.
+Une valeur d'état JSON nulle est comptée comme `unknown`. Un nœud indisponible peut empêcher de déterminer l'état actuel de ses machines. `unknown` indique une information non disponible ou non déterminable ; cela ne signifie pas que la machine est arrêtée.
 
 ### Erreur Ollama
 

@@ -1,6 +1,7 @@
 import json
 import sys
 
+from .json_strict import lire_flottant_fini, refuser_constante
 from .tools import OUTILS
 
 
@@ -45,18 +46,31 @@ def main() -> None:
             continue
 
         try:
-            requete = json.loads(ligne)
-            reponse = traiter_requete(requete)
-        except Exception as erreur:
-            reponse = {
-                "success": False,
-                "error": {
-                    "type": type(erreur).__name__,
-                    "message": str(erreur),
-                },
-            }
+            requete = json.loads(
+                ligne,
+                parse_constant=refuser_constante,
+                parse_float=lire_flottant_fini,
+            )
+        except (ValueError, RecursionError):
+            reponse = _erreur_protocole("La requête du pont Python est invalide.")
+        else:
+            try:
+                reponse = traiter_requete(requete)
+            except Exception:
+                reponse = _erreur_protocole("La requête du pont Python est invalide.")
 
-        print(json.dumps(reponse, ensure_ascii=False), flush=True)
+        try:
+            sortie = json.dumps(reponse, allow_nan=False)
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            sortie = json.dumps(
+                _erreur_protocole("Le résultat du pont Python est invalide."),
+                allow_nan=False,
+            )
+        print(sortie, flush=True)
+
+
+def _erreur_protocole(message: str) -> dict:
+    return {"success": False, "error": {"type": "ErreurProtocole", "message": message}}
 
 
 if __name__ == "__main__":

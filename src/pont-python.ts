@@ -40,9 +40,7 @@ export class PontPython {
         this.resoudreAttente(resultat);
       } catch {
         this.rejeterAttente(
-          new Error(
-            `La réponse Python n est pas un JSON valide: ${ligne}`,
-          ),
+          new Error("La réponse Python n est pas un JSON valide."),
         );
       }
 

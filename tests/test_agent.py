@@ -580,12 +580,12 @@ def test_etat_proxmox():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
         patch(
-            "labpilot.tools.ssl.create_default_context"
+            "labpilot.proxmox_http.ssl.create_default_context"
         ) as create_context,
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             return_value=Reponse(),
         ) as urlopen,
     ):
@@ -604,7 +604,6 @@ def test_etat_proxmox():
     )
     assert requete.get_header("Accept") == "application/json"
     assert urlopen.call_args.kwargs["timeout"] == 10
-    assert urlopen.call_args.kwargs["context"] is create_context.return_value
 
     assert resultat["disponible"] is True
     assert resultat["nombre_noeuds"] == 2
@@ -656,12 +655,44 @@ def test_etat_proxmox():
     urlopen.assert_called_once()
 
 
+def test_etat_proxmox_compte_separement_etats_nuls_et_arretes():
+    from io import BytesIO
+
+    from labpilot.tools import etat_proxmox
+
+    ressources = [
+        {"type": "qemu", "node": "pve-exemple", "vmid": 103, "status": None},
+        {"type": "qemu", "node": "pve-exemple", "vmid": 102, "status": "stopped"},
+        {"type": "qemu", "node": "pve-exemple", "vmid": 101, "status": "unknown"},
+    ]
+    corps = BytesIO(json.dumps({"data": ressources}).encode())
+
+    with (
+        patch("labpilot.tools.PROXMOX_URL", "https://pve.example"),
+        patch("labpilot.tools.PROXMOX_TOKEN_ID", "exemple@pve!readonly"),
+        patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open", return_value=corps),
+    ):
+        resultat = etat_proxmox()
+
+    assert resultat["nombre_machines"] == 3
+    assert resultat["machines_par_etat"] == {"stopped": 1, "unknown": 2}
+    assert resultat["machines_par_type_et_etat"] == {
+        "VM": {"running": 0, "stopped": 1, "unknown": 2}
+    }
+    assert [(vm["id"], vm["etat"]) for vm in resultat["machines"]] == [
+        (101, "unknown"), (102, "stopped"), (103, "unknown")
+    ]
+
+
 def test_etat_proxmox_configuration_absente():
     with (
         patch("labpilot.tools.PROXMOX_URL", None),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", None),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", None),
-        patch("labpilot.tools.urllib.request.urlopen") as urlopen,
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open") as urlopen,
     ):
         resultat = executer_outil({
             "function": {
@@ -679,10 +710,10 @@ def test_etat_proxmox_erreur_api():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=ConnectionError("secret-fictif"),
         ),
     ):
@@ -704,10 +735,10 @@ def test_etat_proxmox_authentification_refusee():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=HTTPError(
                 "https://proxmox-test:8006/api2/json/cluster/resources",
                 401,
@@ -726,6 +757,7 @@ def test_etat_proxmox_authentification_refusee():
 
     assert resultat["erreur"] == "RuntimeError"
     assert "secret-fictif" not in resultat["message"]
+    assert "HTTP 401" in resultat["message"]
 
 
 def test_etat_proxmox_permissions_insuffisantes():
@@ -735,10 +767,10 @@ def test_etat_proxmox_permissions_insuffisantes():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=HTTPError(
                 "https://proxmox-test:8006/api2/json/cluster/resources",
                 403,
@@ -757,6 +789,7 @@ def test_etat_proxmox_permissions_insuffisantes():
 
     assert resultat["erreur"] == "RuntimeError"
     assert "secret-fictif" not in resultat["message"]
+    assert "HTTP 403" in resultat["message"]
 
 
 def test_etat_proxmox_certificat_ca_absent():
@@ -764,9 +797,9 @@ def test_etat_proxmox_certificat_ca_absent():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=False),
-        patch("labpilot.tools.ssl.create_default_context") as create_context,
-        patch("labpilot.tools.urllib.request.urlopen") as urlopen,
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=False),
+        patch("labpilot.proxmox_http.ssl.create_default_context") as create_context,
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open") as urlopen,
     ):
         resultat = executer_outil({
             "function": {
@@ -786,9 +819,9 @@ def test_etat_proxmox_reponse_data_non_liste():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
-        patch("labpilot.tools.urllib.request.urlopen"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open"),
         patch("labpilot.tools.json.load", return_value={"data": "invalide"}),
     ):
         resultat = executer_outil({
@@ -806,9 +839,9 @@ def test_etat_proxmox_ressource_invalide():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
-        patch("labpilot.tools.urllib.request.urlopen"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open"),
         patch("labpilot.tools.json.load", return_value={"data": ["invalide"]}),
     ):
         resultat = executer_outil({
@@ -841,9 +874,9 @@ def test_etat_proxmox_cpu_invalide():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
-        patch("labpilot.tools.urllib.request.urlopen"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open"),
         patch("labpilot.tools.json.load", return_value=donnees_invalides),
     ):
         resultat = executer_outil({
@@ -877,9 +910,9 @@ def test_etat_proxmox_memoire_invalide():
             patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
             patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
             patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-            patch("labpilot.tools.os.path.isfile", return_value=True),
-            patch("labpilot.tools.ssl.create_default_context"),
-            patch("labpilot.tools.urllib.request.urlopen"),
+            patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+            patch("labpilot.proxmox_http.ssl.create_default_context"),
+            patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open"),
             patch("labpilot.tools.json.load", return_value=donnees_invalides),
         ):
             resultat = executer_outil({
@@ -911,9 +944,9 @@ def test_etat_proxmox_cpu_nan():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
-        patch("labpilot.tools.urllib.request.urlopen"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.urllib.request.OpenerDirector.open"),
         patch("labpilot.tools.json.load", return_value=donnees_invalides),
     ):
         resultat = executer_outil({
@@ -983,10 +1016,10 @@ def test_inventaire_os_proxmox_recupere_os_vm():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[reponse_ressources, reponse_os],
         ) as urlopen,
         patch(
@@ -1044,10 +1077,10 @@ def test_inventaire_os_proxmox_continue_si_agent_indisponible():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[reponse, URLError("agent indisponible"), reponse],
         ),
         patch(
@@ -1092,10 +1125,10 @@ def test_inventaire_os_proxmox_authentification_refusee():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[
                 reponse,
                 HTTPError(
@@ -1115,6 +1148,7 @@ def test_inventaire_os_proxmox_authentification_refusee():
         resultat = inventaire_os_proxmox()
 
     assert resultat["machines"][0]["etat_collecte"] == "erreur_api"
+    assert resultat["machines"][0]["diagnostic_collecte"]["code"] == "authentification"
 
 
 def test_inventaire_os_proxmox_permissions_insuffisantes():
@@ -1143,10 +1177,10 @@ def test_inventaire_os_proxmox_permissions_insuffisantes():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[
                 reponse,
                 HTTPError(
@@ -1169,6 +1203,7 @@ def test_inventaire_os_proxmox_permissions_insuffisantes():
     assert machine["etat_collecte"] == "erreur_api"
     assert machine["nom_os"] is None
     assert resultat["nombre_os_identifies"] == 0
+    assert resultat["machines"][0]["diagnostic_collecte"]["code"] == "permissions"
 
 
 def test_inventaire_os_proxmox_reponse_os_invalide():
@@ -1196,10 +1231,10 @@ def test_inventaire_os_proxmox_reponse_os_invalide():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[reponse, reponse],
         ),
         patch(
@@ -1240,10 +1275,10 @@ def test_inventaire_os_proxmox_os_inconnu():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=[reponse, reponse],
         ),
         patch(
@@ -1267,10 +1302,10 @@ def test_inventaire_os_proxmox_erreur_connexion():
         patch("labpilot.tools.PROXMOX_URL", "https://proxmox-test:8006"),
         patch("labpilot.tools.PROXMOX_TOKEN_ID", "test@pve!readonly"),
         patch("labpilot.tools.PROXMOX_TOKEN_SECRET", "secret-fictif"),
-        patch("labpilot.tools.os.path.isfile", return_value=True),
-        patch("labpilot.tools.ssl.create_default_context"),
+        patch("labpilot.proxmox_http.os.path.isfile", return_value=True),
+        patch("labpilot.proxmox_http.ssl.create_default_context"),
         patch(
-            "labpilot.tools.urllib.request.urlopen",
+            "labpilot.proxmox_http.urllib.request.OpenerDirector.open",
             side_effect=ConnectionError("secret-fictif"),
         ),
     ):
@@ -1278,7 +1313,9 @@ def test_inventaire_os_proxmox_erreur_connexion():
             inventaire_os_proxmox()
 
     assert "secret-fictif" not in str(erreur.value)
-    assert "ConnectionError" in str(erreur.value)
+    assert "Connexion à Proxmox impossible" in str(erreur.value)
+    assert erreur.value.__context__ is None
+    assert erreur.value.__cause__ is None
 
 
 def test_rechercher_cve_reponse_nvd_valide():

@@ -3,7 +3,6 @@ import platform
 import subprocess
 import math
 import json
-import ssl
 import urllib.error
 import urllib.request
 from urllib.parse import urlencode, urlsplit
@@ -16,6 +15,7 @@ from labpilot.configuration import (
     PROXMOX_TOKEN_ID,
     PROXMOX_TOKEN_SECRET,
 )
+from labpilot.proxmox_http import ErreurProxmox, TransportProxmox
 from labpilot.security_connectors import (
     identifier_systeme,
     connecteur_disponible,
@@ -382,49 +382,30 @@ def _nombre_proxmox_valide(valeur, nom_champ):
         )
 
 
+def _lire_ressources_proxmox():
+    try:
+        transport = TransportProxmox(
+            PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, PROXMOX_CA_FILE
+        )
+        ressources = transport.lire_donnees("/api2/json/cluster/resources")
+    except ErreurProxmox as erreur:
+        message = str(erreur)
+    else:
+        if not isinstance(ressources, list):
+            raise RuntimeError(
+                "Réponse Proxmox invalide : la liste des ressources est absente ou invalide."
+            )
+        if any(not isinstance(ressource, dict) for ressource in ressources):
+            raise RuntimeError(
+                "Réponse Proxmox invalide : une ressource n'est pas un objet."
+            )
+        return transport, ressources
+    raise RuntimeError(message)
+
+
 def etat_proxmox() -> dict:
     """Retourne l'état des nœuds et des VM/conteneurs Proxmox en lecture seule."""
-    if not all((PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET)):
-        raise RuntimeError("La configuration Proxmox est absente.")
-
-    if not os.path.isfile(PROXMOX_CA_FILE):
-        raise RuntimeError("Le certificat CA Proxmox est introuvable.")
-
-    contexte_tls = ssl.create_default_context(cafile=PROXMOX_CA_FILE)
-    base_url = PROXMOX_URL.rstrip("/")
-    requete = urllib.request.Request(
-        f"{base_url}/api2/json/cluster/resources",
-        headers={
-            "Authorization": (
-                f"PVEAPIToken={PROXMOX_TOKEN_ID}={PROXMOX_TOKEN_SECRET}"
-            ),
-            "Accept": "application/json",
-        },
-    )
-
-    try:
-        with urllib.request.urlopen(
-            requete, timeout=10, context=contexte_tls
-        ) as reponse:
-            donnees = json.load(reponse)
-    except Exception as erreur:
-        raise RuntimeError(
-            f"Impossible de consulter Proxmox ({type(erreur).__name__})."
-        ) from None
-
-    if not isinstance(donnees, dict):
-        raise RuntimeError("Réponse Proxmox invalide : format inattendu.")
-
-    ressources = donnees.get("data")
-    if not isinstance(ressources, list):
-        raise RuntimeError(
-            "Réponse Proxmox invalide : la liste des ressources est absente ou invalide."
-        )
-
-    if any(not isinstance(ressource, dict) for ressource in ressources):
-        raise RuntimeError(
-            "Réponse Proxmox invalide : une ressource n'est pas un objet."
-        )
+    _, ressources = _lire_ressources_proxmox()
 
     noeuds = []
     machines = []
@@ -437,10 +418,26 @@ def etat_proxmox() -> dict:
                 ressource.get(champ), champ
             )
 
+        if type_ressource in ("node", "qemu", "lxc") and any(
+            ressource.get(champ) is not None and not isinstance(ressource[champ], str)
+            for champ in ("node", "status")
+        ):
+            raise RuntimeError("Réponse Proxmox invalide : ressource incorrecte.")
+
+        if type_ressource in ("qemu", "lxc") and (
+            ressource.get("vmid") is not None
+            and (type(ressource["vmid"]) is not int or ressource["vmid"] <= 0)
+        ):
+            raise RuntimeError("Réponse Proxmox invalide : ressource incorrecte.")
+
+        etat = ressource.get("status", "inconnu")
+        if etat is None:
+            etat = "unknown"
+
         if type_ressource == "node":
             noeuds.append({
                 "nom": ressource.get("node"),
-                "etat": ressource.get("status", "inconnu"),
+                "etat": etat,
                 "cpu_pourcent": (
                     round(ressource["cpu"] * 100, 1)
                     if ressource.get("cpu") is not None else None
@@ -463,7 +460,7 @@ def etat_proxmox() -> dict:
                 "tags": ressource.get("tags"),
                 "nom": ressource.get("name"),
                 "noeud": ressource.get("node"),
-                "etat": ressource.get("status", "inconnu"),
+                "etat": etat,
                 "cpu_pourcent": (
                     round(ressource["cpu"] * 100, 1)
                     if ressource.get("cpu") is not None else None
@@ -528,48 +525,7 @@ def etat_proxmox() -> dict:
 
 def inventaire_os_proxmox() -> dict:
     """Collecte les informations OS des VM QEMU en fonctionnement, en lecture seule."""
-    if not all((PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET)):
-        raise RuntimeError("La configuration Proxmox est absente.")
-
-    if not os.path.isfile(PROXMOX_CA_FILE):
-        raise RuntimeError("Le certificat CA Proxmox est introuvable.")
-
-    contexte_tls = ssl.create_default_context(cafile=PROXMOX_CA_FILE)
-    base_url = PROXMOX_URL.rstrip("/")
-    en_tetes = {
-        "Authorization": (
-            f"PVEAPIToken={PROXMOX_TOKEN_ID}={PROXMOX_TOKEN_SECRET}"
-        ),
-        "Accept": "application/json",
-    }
-
-    def requete_proxmox(chemin: str) -> dict:
-        requete = urllib.request.Request(
-            f"{base_url}{chemin}",
-            headers=en_tetes,
-        )
-        with urllib.request.urlopen(
-            requete, timeout=10, context=contexte_tls
-        ) as reponse:
-            donnees = json.load(reponse)
-
-        if not isinstance(donnees, dict) or "data" not in donnees:
-            raise RuntimeError("Réponse Proxmox invalide.")
-
-        return donnees
-
-    try:
-        donnees = requete_proxmox("/api2/json/cluster/resources")
-    except Exception as erreur:
-        raise RuntimeError(
-            f"Impossible de consulter Proxmox ({type(erreur).__name__})."
-        ) from None
-
-    ressources = donnees["data"]
-    if not isinstance(ressources, list) or any(
-        not isinstance(ressource, dict) for ressource in ressources
-    ):
-        raise RuntimeError("Réponse Proxmox invalide : ressources incorrectes.")
+    transport, ressources = _lire_ressources_proxmox()
 
     machines = []
 
@@ -598,7 +554,7 @@ def inventaire_os_proxmox() -> dict:
             or not isinstance(vmid, int)
             or vmid <= 0
             or not isinstance(noeud, str)
-            or not noeud
+            or noeud in ("", ".", "..")
             or any(
                 not (caractere.isascii() and (
                     caractere.isalnum() or caractere in "_.-"
@@ -611,10 +567,9 @@ def inventaire_os_proxmox() -> dict:
             continue
 
         try:
-            informations = requete_proxmox(
+            donnees_os = transport.lire_donnees(
                 f"/api2/json/nodes/{noeud}/qemu/{vmid}/agent/get-osinfo"
             )
-            donnees_os = informations["data"]
             os_info = (
                 donnees_os.get("result", donnees_os)
                 if isinstance(donnees_os, dict)
@@ -622,7 +577,7 @@ def inventaire_os_proxmox() -> dict:
             )
 
             if not isinstance(os_info, dict):
-                machine["etat_collecte"] = "reponse_os_invalide"
+                raise ErreurProxmox("structure_invalide")
             else:
                 machine.update({
                     "nom_os": os_info.get("pretty-name") or os_info.get("name"),
@@ -635,15 +590,14 @@ def inventaire_os_proxmox() -> dict:
                         else "os_inconnu"
                     ),
                 })
-        except urllib.error.HTTPError as erreur:
-            if erreur.code in (401, 403):
+        except ErreurProxmox as erreur:
+            machine["diagnostic_collecte"] = {"code": erreur.code, "message": str(erreur)}
+            if erreur.code in ("authentification", "permissions", "tls", "redirection"):
                 machine["etat_collecte"] = "erreur_api"
+            elif erreur.code in ("json_invalide", "structure_invalide"):
+                machine["etat_collecte"] = "reponse_os_invalide"
             else:
                 machine["etat_collecte"] = "agent_indisponible"
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            machine["etat_collecte"] = "agent_indisponible"
-        except (ValueError, RuntimeError):
-            machine["etat_collecte"] = "reponse_os_invalide"
 
         machines.append(machine)
 
@@ -657,7 +611,7 @@ def inventaire_os_proxmox() -> dict:
         "machines": sorted(
             machines,
             key=lambda machine: (
-                machine["noeud"] or "",
+                machine["noeud"] if isinstance(machine["noeud"], str) else "",
                 machine["vmid"] if isinstance(machine["vmid"], int) else 0,
             ),
         ),

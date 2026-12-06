@@ -1,13 +1,10 @@
 """Collecte en lecture seule des paquets Debian via le QEMU Guest Agent."""
 
-import json
 import os
-import ssl
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
+from labpilot.proxmox_http import ErreurProxmox, TransportProxmox
 from labpilot.configuration import (
     PROXMOX_URL,
     PROXMOX_TOKEN_ID,
@@ -37,7 +34,7 @@ def inventaire_paquets_debian_proxmox(
     """Collecte les paquets Debian installés sur une VM QEMU en lecture seule."""
     if (
         not isinstance(noeud, str)
-        or not noeud
+        or noeud in ("", ".", "..")
         or any(
             not (c.isascii() and (c.isalnum() or c in "_.-"))
             for c in noeud
@@ -62,66 +59,31 @@ def inventaire_paquets_debian_proxmox(
     ):
         raise ValueError("Intervalle d'interrogation invalide.")
 
-    if not all((PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET)):
-        raise ErreurCollectePaquetsDebian("Configuration Proxmox absente.")
-
     try:
-        contexte_tls = ssl.create_default_context(cafile=PROXMOX_CA_FILE)
-    except Exception:
-        raise ErreurCollectePaquetsDebian(
-            "Impossible de charger le certificat CA Proxmox."
-        ) from None
+        transport = TransportProxmox(
+            PROXMOX_URL, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, PROXMOX_CA_FILE
+        )
+    except ErreurProxmox as erreur:
+        message = str(erreur)
+        transport = None
+    if transport is None:
+        raise ErreurCollectePaquetsDebian(message)
 
-    base_url = PROXMOX_URL.rstrip("/")
-    en_tetes = {
-        "Authorization": (
-            f"PVEAPIToken={PROXMOX_TOKEN_ID}={PROXMOX_TOKEN_SECRET}"
-        ),
-        "Accept": "application/json",
-    }
     chemin_base = f"/api2/json/nodes/{noeud}/qemu/{vmid}/agent"
 
-    def appeler_api(chemin: str, parametres=None, methode="GET") -> dict:
-        url = f"{base_url}{chemin}"
+    def appeler_api(chemin: str, parametres=None, methode="GET"):
         donnees = None
-
         if parametres:
             if methode == "GET":
-                url += "?" + urllib.parse.urlencode(parametres)
+                chemin += "?" + urllib.parse.urlencode(parametres)
             else:
                 donnees = urllib.parse.urlencode(parametres).encode("utf-8")
 
-        requete = urllib.request.Request(
-            url,
-            data=donnees,
-            headers=en_tetes,
-            method=methode,
-        )
-
         try:
-            with urllib.request.urlopen(
-                requete, timeout=10, context=contexte_tls
-            ) as reponse:
-                contenu = json.load(reponse)
-        except urllib.error.HTTPError as erreur:
-            raise ErreurCollectePaquetsDebian(
-                f"Erreur HTTP Proxmox : {erreur.code}."
-            ) from None
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise ErreurCollectePaquetsDebian(
-                "API Proxmox ou QEMU Guest Agent indisponible."
-            ) from None
-        except (ValueError, json.JSONDecodeError):
-            raise ErreurCollectePaquetsDebian(
-                "Réponse JSON Proxmox invalide."
-            ) from None
-
-        if not isinstance(contenu, dict) or "data" not in contenu:
-            raise ErreurCollectePaquetsDebian(
-                "Structure de réponse Proxmox invalide."
-            )
-
-        return contenu["data"]
+            return transport.lire_donnees(chemin, donnees=donnees, methode=methode)
+        except ErreurProxmox as erreur:
+            message = str(erreur)
+        raise ErreurCollectePaquetsDebian(message)
 
     format_paquet = (
         "${binary:Package}\\t${Version}\\t"
@@ -168,6 +130,10 @@ def inventaire_paquets_debian_proxmox(
                 )
 
             code_retour = statut.get("exitcode")
+            if type(code_retour) is not int:
+                raise ErreurCollectePaquetsDebian(
+                    "Code retour du Guest Agent absent ou invalide."
+                )
             if code_retour != 0:
                 raise ErreurCollectePaquetsDebian(
                     f"dpkg-query a échoué (code {code_retour!r})."
@@ -177,9 +143,8 @@ def inventaire_paquets_debian_proxmox(
             try:
                 return normaliser_inventaire_paquets_debian(sortie)
             except ErreurInventairePaquetsDebian as erreur:
-                raise ErreurCollectePaquetsDebian(
-                    f"Inventaire Debian invalide : {erreur}"
-                ) from None
+                message = f"Inventaire Debian invalide : {erreur}"
+            raise ErreurCollectePaquetsDebian(message)
 
         time.sleep(min(intervalle_interrogation, max(0, echeance - time.monotonic())))
 
