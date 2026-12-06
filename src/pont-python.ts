@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
 
+import { localiserEnvironnementPython } from "./environnement-python.js";
 import type { ToolExecution, ToolResult } from "./types.js";
 
 export class PontPython {
@@ -15,10 +16,8 @@ export class PontPython {
       return;
     }
 
-    const processus = spawn(
-      ".venv/bin/python",
-      ["-m", "labpilot.bridge"],
-    );
+    const { racine, interpreteur } = localiserEnvironnementPython();
+    const processus = spawn(interpreteur, ["-m", "labpilot.bridge"], { cwd: racine });
 
     this.processus = processus;
 

@@ -1,0 +1,915 @@
+{
+  "configuration": [
+    {
+      "id": "litteral_127.0.0.0",
+      "ollama_url": "http://127.0.0.0:11434",
+      "ollama_allowed_endpoints": "http://127.0.0.0:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://127.0.0.0:11434"
+    },
+    {
+      "id": "litteral_127.255.255.255",
+      "ollama_url": "http://127.255.255.255:11434",
+      "ollama_allowed_endpoints": "http://127.255.255.255:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://127.255.255.255:11434"
+    },
+    {
+      "id": "litteral_10.0.0.0",
+      "ollama_url": "http://10.0.0.0:11434",
+      "ollama_allowed_endpoints": "http://10.0.0.0:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://10.0.0.0:11434"
+    },
+    {
+      "id": "litteral_10.255.255.255",
+      "ollama_url": "http://10.255.255.255:11434",
+      "ollama_allowed_endpoints": "http://10.255.255.255:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://10.255.255.255:11434"
+    },
+    {
+      "id": "litteral_172.16.0.0",
+      "ollama_url": "http://172.16.0.0:11434",
+      "ollama_allowed_endpoints": "http://172.16.0.0:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://172.16.0.0:11434"
+    },
+    {
+      "id": "litteral_172.31.255.255",
+      "ollama_url": "http://172.31.255.255:11434",
+      "ollama_allowed_endpoints": "http://172.31.255.255:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://172.31.255.255:11434"
+    },
+    {
+      "id": "litteral_192.168.0.0",
+      "ollama_url": "http://192.168.0.0:11434",
+      "ollama_allowed_endpoints": "http://192.168.0.0:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://192.168.0.0:11434"
+    },
+    {
+      "id": "litteral_192.168.255.255",
+      "ollama_url": "http://192.168.255.255:11434",
+      "ollama_allowed_endpoints": "http://192.168.255.255:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://192.168.255.255:11434"
+    },
+    {
+      "id": "litteral_[::1]",
+      "ollama_url": "http://[::1]:11434",
+      "ollama_allowed_endpoints": "http://[::1]:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://[::1]:11434"
+    },
+    {
+      "id": "litteral_[fc00::]",
+      "ollama_url": "http://[fc00::]:11434",
+      "ollama_allowed_endpoints": "http://[fc00::]:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://[fc00::]:11434"
+    },
+    {
+      "id": "litteral_[fdff::ffff]",
+      "ollama_url": "http://[fdff::ffff]:11434",
+      "ollama_allowed_endpoints": "http://[fdff::ffff]:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://[fdff::ffff]:11434"
+    },
+    {
+      "id": "plage_refusee_126.255.255.255",
+      "ollama_url": "http://126.255.255.255:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_128.0.0.0",
+      "ollama_url": "http://128.0.0.0:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_172.15.255.255",
+      "ollama_url": "http://172.15.255.255:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_172.32.0.0",
+      "ollama_url": "http://172.32.0.0:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_100.64.0.1",
+      "ollama_url": "http://100.64.0.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_169.254.1.1",
+      "ollama_url": "http://169.254.1.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_192.0.2.1",
+      "ollama_url": "http://192.0.2.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_224.0.0.1",
+      "ollama_url": "http://224.0.0.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_[::]",
+      "ollama_url": "http://[::]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_[fe80::1]",
+      "ollama_url": "http://[fe80::1]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_[fbff::1]",
+      "ollama_url": "http://[fbff::1]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "plage_refusee_[2001:db8::1]",
+      "ollama_url": "http://[2001:db8::1]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_admissible"
+    },
+    {
+      "id": "hote_invalide_127.1",
+      "ollama_url": "http://127.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_2130706433",
+      "ollama_url": "http://2130706433:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_0177.0.0.1",
+      "ollama_url": "http://0177.0.0.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_0x7f000001",
+      "ollama_url": "http://0x7f000001:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_0x7f.0.0.1",
+      "ollama_url": "http://0x7f.0.0.1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_127.0.0.01",
+      "ollama_url": "http://127.0.0.01:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_127.0.0.1.",
+      "ollama_url": "http://127.0.0.1.:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_127.0.0.256",
+      "ollama_url": "http://127.0.0.256:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_::1",
+      "ollama_url": "http://::1:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_[::ffff:7f00:1]",
+      "ollama_url": "http://[::ffff:7f00:1]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_[::ffff:127.0.0.1]",
+      "ollama_url": "http://[::ffff:127.0.0.1]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_[fe80::1%25eth0]",
+      "ollama_url": "http://[fe80::1%25eth0]:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_localhost",
+      "ollama_url": "http://localhost:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama.localhost",
+      "ollama_url": "http://ollama.localhost:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama",
+      "ollama_url": "http://ollama:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_xn--fictif.example",
+      "ollama_url": "http://xn--fictif.example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama..example",
+      "ollama_url": "http://ollama..example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama.example..",
+      "ollama_url": "http://ollama.example..:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_my_ollama.example",
+      "ollama_url": "http://my_ollama.example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_-ollama.example",
+      "ollama_url": "http://-ollama.example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama.-example",
+      "ollama_url": "http://ollama.-example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_ollama.1test",
+      "ollama_url": "http://ollama.1test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_fictîf.example",
+      "ollama_url": "http://fictîf.example:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hote_invalide_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+      "ollama_url": "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "sans_port",
+      "ollama_url": "http://ollama.example.test",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "zero",
+      "ollama_url": "http://ollama.example.test:0",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "zero_initial",
+      "ollama_url": "http://ollama.example.test:080",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "hors_plage",
+      "ollama_url": "http://ollama.example.test:65536",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "signe",
+      "ollama_url": "http://ollama.example.test:+80",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "chemin",
+      "ollama_url": "http://ollama.example.test:80/api/chat",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "requete",
+      "ollama_url": "http://ollama.example.test:80/?a=1",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "fragment",
+      "ollama_url": "http://ollama.example.test:80#exemple",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "double_slash",
+      "ollama_url": "http://ollama.example.test:80//",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "espace",
+      "ollama_url": "http://ollama.example.test:80 ",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "controle",
+      "ollama_url": "http://ollama.example.test:80\n",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "identifiants",
+      "ollama_url": "http://compte-fictif@ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "encodage",
+      "ollama_url": "http://%6fllama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "antislash",
+      "ollama_url": "http://ollama.example.test:11434\\",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "schema",
+      "ollama_url": "ftp://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_schema_non_autorise"
+    },
+    {
+      "id": "schema_majuscule",
+      "ollama_url": "HTTP://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_invalide"
+    },
+    {
+      "id": "canonique_dns",
+      "ollama_url": "http://Ollama.Example.TEST.:11434/",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "acceptee",
+      "origine_canonique": "http://ollama.example.test:11434"
+    },
+    {
+      "id": "canonique_ipv6",
+      "ollama_url": "http://[FC00:0:0:1:0:0:1:1]:80",
+      "ollama_allowed_endpoints": "http://[fc00::1:0:0:1:1]:80",
+      "decision": "acceptee",
+      "origine_canonique": "http://[fc00::1:0:0:1:1]:80"
+    },
+    {
+      "id": "politique_mixte",
+      "ollama_url": "https://ollama.example.test:443",
+      "ollama_allowed_endpoints": " http://127.0.0.1:80 , https://Ollama.Example.Test.:443/ , http://[::1]:11434 ",
+      "decision": "acceptee",
+      "origine_canonique": "https://ollama.example.test:443"
+    },
+    {
+      "id": "port_80",
+      "ollama_url": "http://ollama.example.test:80",
+      "ollama_allowed_endpoints": "http://ollama.example.test:80",
+      "decision": "acceptee",
+      "origine_canonique": "http://ollama.example.test:80"
+    },
+    {
+      "id": "port_65535",
+      "ollama_url": "https://ollama.example.test:65535",
+      "ollama_allowed_endpoints": "https://ollama.example.test:65535",
+      "decision": "acceptee",
+      "origine_canonique": "https://ollama.example.test:65535"
+    },
+    {
+      "id": "url_absente",
+      "ollama_url": null,
+      "ollama_allowed_endpoints": null,
+      "decision": "refusee",
+      "code": "ollama_configuration_absente"
+    },
+    {
+      "id": "url_vide",
+      "ollama_url": "",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_configuration_absente"
+    },
+    {
+      "id": "politique_absente",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": null,
+      "decision": "refusee",
+      "code": "ollama_politique_absente"
+    },
+    {
+      "id": "politique_vide",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "",
+      "decision": "refusee",
+      "code": "ollama_politique_absente"
+    },
+    {
+      "id": "politique_prioritaire",
+      "ollama_url": "invalide",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434,",
+      "decision": "refusee",
+      "code": "ollama_politique_invalide"
+    },
+    {
+      "id": "politique_partiellement_invalide",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434,http://192.0.2.1:11434",
+      "decision": "refusee",
+      "code": "ollama_politique_invalide"
+    },
+    {
+      "id": "doublon_dns",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:11434,http://OLLAMA.example.test.:11434/",
+      "decision": "refusee",
+      "code": "ollama_politique_invalide"
+    },
+    {
+      "id": "doublon_ipv6",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://[::1]:11434, http://[0:0:0:0:0:0:0:1]:11434",
+      "decision": "refusee",
+      "code": "ollama_politique_invalide"
+    },
+    {
+      "id": "port_distinct",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://ollama.example.test:80",
+      "decision": "refusee",
+      "code": "ollama_destination_non_approuvee"
+    },
+    {
+      "id": "schema_distinct",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "https://ollama.example.test:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_approuvee"
+    },
+    {
+      "id": "dns_distinct_ip",
+      "ollama_url": "http://ollama.example.test:11434",
+      "ollama_allowed_endpoints": "http://10.0.0.1:11434",
+      "decision": "refusee",
+      "code": "ollama_destination_non_approuvee"
+    }
+  ],
+  "resolution": [
+    {
+      "id": "ipv4",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "acceptee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.0",
+          0
+        ]
+      ],
+      "adresse_selectionnee": "10.0.0.0"
+    },
+    {
+      "id": "ipv6",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "acceptee",
+      "adresses": [
+        [
+          6,
+          "FDFF:0:0:0:0:0:0:1",
+          0
+        ],
+        [
+          6,
+          "fc00::",
+          0
+        ]
+      ],
+      "adresse_selectionnee": "fc00::"
+    },
+    {
+      "id": "tri_deduplication",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "acceptee",
+      "adresses": [
+        [
+          6,
+          "fc00::1",
+          0
+        ],
+        [
+          4,
+          "192.168.0.1",
+          0
+        ],
+        [
+          4,
+          "10.0.0.10",
+          0
+        ],
+        [
+          4,
+          "10.0.0.2",
+          0
+        ],
+        [
+          4,
+          "10.0.0.2",
+          0
+        ]
+      ],
+      "adresse_selectionnee": "10.0.0.2"
+    },
+    {
+      "id": "mixte_127.0.0.1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          4,
+          "127.0.0.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_100.64.0.1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          4,
+          "100.64.0.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_172.32.0.0",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          4,
+          "172.32.0.0",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_192.0.2.1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          4,
+          "192.0.2.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_::1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          6,
+          "::1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_fe80::1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          6,
+          "fe80::1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_::ffff:a00:1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          6,
+          "::ffff:a00:1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "mixte_2001:db8::1",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.0.0.1",
+          0
+        ],
+        [
+          6,
+          "2001:db8::1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_interdite"
+    },
+    {
+      "id": "famille",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "fc00::1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "famille_inconnue",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          0,
+          "10.0.0.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "zone",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          6,
+          "fc00::1%2",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "scope",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          6,
+          "fc00::1",
+          2
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "scope_booleen",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          6,
+          "fc00::1",
+          false
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "format",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          "4",
+          "10.0.0.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "structure",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          "fictif"
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "structure_prioritaire",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "192.0.2.1",
+          0
+        ],
+        [
+          6,
+          "invalide",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "adresse_invalide",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [
+        [
+          4,
+          "10.000.0.1",
+          0
+        ]
+      ],
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "racine",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": {},
+      "code": "ollama_resolution_invalide"
+    },
+    {
+      "id": "vide",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "adresses": [],
+      "code": "ollama_resolution_vide"
+    },
+    {
+      "id": "delai",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "erreur_simulee": "ollama_resolution_delai_depasse",
+      "code": "ollama_resolution_delai_depasse"
+    },
+    {
+      "id": "echec",
+      "origine": "http://ollama.example.test:11434",
+      "decision": "refusee",
+      "erreur_simulee": "ollama_resolution_echouee",
+      "code": "ollama_resolution_echouee"
+    }
+  ]
+}

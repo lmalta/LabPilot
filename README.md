@@ -11,19 +11,24 @@
 - [Vision et principes](#-vision-et-principes)
 - [Architecture](#-architecture)
 - [Fonctionnement de l'agent](#-fonctionnement-de-lagent)
+- [Outils disponibles](#-outils-disponibles)
 - [Prérequis](#-prérequis)
 - [Installation](#-installation)
 - [Configuration](#-configuration)
+  - [Ollama](#ollama)
 - [Intégration Proxmox](#-intégration-proxmox)
 - [Sécurité Proxmox : rôle, ACL et token API](#-sécurité-proxmox--rôle-acl-et-token-api)
 - [Certificat TLS de Proxmox](#-certificat-tls-de-proxmox)
+- [Outils réseau](#outils-réseau)
 - [Lancement et utilisation](#-lancement-et-utilisation)
 - [Tests et validation](#-tests-et-validation)
 - [Dépannage](#-dépannage)
 - [Sécurité générale](#-sécurité-générale)
 - [Feuille de route](#-feuille-de-route)
-- [Veille, météo, CVE et pentest](#-veille-météo-cve-et-pentest)
 - [Structure du projet](#-structure-du-projet)
+- [Licence et contribution](#-licence-et-contribution)
+- [Veille, météo, CVE et pentest](#-veille-météo-cve-et-pentest)
+- [État actuel du projet](#-état-actuel-du-projet)
 
 ---
 
@@ -57,7 +62,7 @@ Les principes fondamentaux sont :
 
 ## 🏗️ Architecture
 
-LabPilot adopte progressivement une architecture mixte TypeScript / Python.
+Le terminal de LabPilot repose sur une architecture mixte TypeScript et Python.
 
 ```text
 Utilisateur
@@ -95,7 +100,7 @@ Orchestrateur TypeScript
 
 ### TypeScript et Node.js
 
-TypeScript prend progressivement en charge :
+TypeScript prend en charge :
 
 - l'orchestration de l'agent ;
 - les échanges avec Ollama ;
@@ -103,17 +108,20 @@ TypeScript prend progressivement en charge :
 - la boucle d'appels d'outils ;
 - l'historique des conversations ;
 - la persistance SQLite ;
-- les communications futures avec une interface web et des API.
+- la projection des résultats réseau pour limiter leur volume dans les requêtes Ollama.
 
 ### Python
 
 Python reste utilisé pour :
 
-- l'exécution des outils ;
+- l’exécution des outils et les collectes techniques ;
 - la supervision du système et du GPU ;
-- les interactions avec les API externes ;
-- les futurs traitements documentaires et services IA ;
-- les traitements nécessitant l'écosystème Python.
+- les connecteurs Home Assistant, Proxmox et les sources d’avis de sécurité ;
+- la normalisation des résultats, les contrats métier et les preuves.
+
+Le script [`labpilot.py`](labpilot.py) lance une démonstration autonome de
+l’agent Python. Le terminal interactif utilise l’orchestrateur TypeScript
+et son propre catalogue.
 
 ### Pont TypeScript → Python
 
@@ -125,18 +133,26 @@ Le pont Python est un processus persistant utilisant un protocole JSON Lines :
 - retour du résultat ou d'une erreur ;
 - gestion contrôlée du cycle de vie du processus.
 
+Le pont et le résolveur supervisé par Node.js utilisent
+[`src/environnement-python.ts`](src/environnement-python.ts) pour retrouver
+la racine à partir de l’emplacement du module. Ils utilisent l’interpréteur
+de la `.venv` du projet, indépendamment du répertoire courant et sans repli
+vers Python système. Le pont démarre avec la racine du projet comme répertoire
+de travail. Le lancement complet de l’application reste à effectuer depuis
+la racine, notamment pour la configuration `.env` de Node.js et le fichier SQLite.
+
 Les exécutions sont actuellement séquentielles. L'orchestrateur applique une limite de 10 itérations afin d'éviter les boucles incontrôlées d'appels d'outils.
 
 ---
 
 ## 🧠 Fonctionnement de l'agent
 
-L'orchestrateur transmet à Ollama l'historique de la conversation et les définitions des outils disponibles.
+L’orchestrateur transmet à Ollama les définitions des outils et une vue de l’historique. Cette vue applique le [budget des résultats réseau](#budget-de-présentation-des-résultats-réseau-à-ollama).
 
 Lorsque le modèle demande un outil :
 
-1. TypeScript vérifie que l'outil est déclaré.
-2. La demande et ses arguments sont transmis au pont Python.
+1. TypeScript vérifie que l’outil est déclaré et valide les arguments des outils réseau.
+2. La demande autorisée par le catalogue est transmise au pont Python.
 3. Python exécute l'outil.
 4. Le résultat est retourné à TypeScript.
 5. Le résultat est ajouté à l'historique.
@@ -157,7 +173,9 @@ La persistance actuelle repose sur SQLite :
 data/labpilot.db
 ```
 
-Les messages utilisateur, réponses de l'assistant, appels d'outils et résultats peuvent être conservés afin de reprendre une conversation.
+Le terminal conserve les messages utilisateur, les réponses de l’assistant,
+les appels d’outils et leurs résultats originaux. À la reprise, l’historique
+est rechargé et la vue envoyée à Ollama est recalculée.
 
 Le répertoire `data/` contient des données locales et ne doit pas être versionné.
 
@@ -165,20 +183,27 @@ Le répertoire `data/` contient des données locales et ne doit pas être versio
 
 ## 🧰 Outils disponibles
 
-Le catalogue évolue au fil des intégrations. Il comprend notamment :
+Le [registre Python](labpilot/tools.py) publie **14 outils**.
+Le [catalogue utilisé par l’orchestrateur TypeScript](src/labpilot.ts)
+en expose **13**, tous exécutés via le pont Python.
 
-- `heure_actuelle` : obtenir l'heure courante ;
-- `heure_dans` : calculer une heure future ;
-- `etat_systeme` : consulter les informations générales du système ;
-- `etat_gpu` : consulter l'état du GPU ;
-- `etat_ollama` : consulter le serveur Ollama et les modèles ;
-- `etat_home_assistant` : consulter des informations de Home Assistant ;
-- `etat_proxmox` : consulter les nœuds et machines du cluster Proxmox ;
-- `inventaire_os_proxmox` : collecter les informations OS des VM QEMU en fonctionnement via le QEMU Guest Agent ;
-- `rechercher_cve` : rechercher des CVE candidates dans la base publique NVD à partir d'un produit et d'une version. Les résultats sont indicatifs et ne confirment pas l'applicabilité d'une vulnérabilité ;
-- `audit_cve_proxmox` : inventorier les OS des VM QEMU en fonctionnement et rechercher des CVE candidates pour chaque machine dont l'OS et la version sont identifiés.
+| Outil | Responsabilité | Python | Orchestrateur TypeScript |
+| --- | --- | --- | --- |
+| `heure_actuelle` | Obtenir l’heure courante. | Oui | Oui |
+| `heure_dans` | Calculer une heure future. | Oui | Oui |
+| `etat_systeme` | Consulter les informations du système. | Oui | Oui |
+| `etat_gpu` | Consulter les GPU NVIDIA visibles. | Oui | Oui |
+| `etat_ollama` | Consulter la version, les modèles installés et les modèles chargés du serveur Ollama configuré. | Oui | Oui |
+| `etat_home_assistant` | Lire la version et les compteurs d’entités de Home Assistant. | Oui | Oui |
+| `etat_proxmox` | Consulter les nœuds et machines visibles du cluster Proxmox. | Oui | Oui |
+| `inventaire_os_proxmox` | Lire les informations OS des VM QEMU actives via le Guest Agent. | Oui | Oui |
+| `rechercher_cve` | Rechercher des CVE candidates dans NVD à partir d’un produit et d’une version. | Oui | Oui |
+| `audit_cve_proxmox` | Auditer les VM QEMU actives via un connecteur spécialisé ou une recherche de CVE candidates. | **Python uniquement** | — |
+| `etat_reseau_local` | Consulter les interfaces, adresses et routes de l’espace réseau LabPilot. | Oui | Oui |
+| `inventaire_reseau_noeud_proxmox` | Lire la configuration réseau et l’activité rapportée d’un nœud Proxmox visible. | Oui | Oui |
+| `inventaire_reseau_invite_proxmox` | Lire la configuration réseau d’un invité et, sur demande, observer ses interfaces. | Oui | Oui |
+| `audit_mac_proxmox` | Identifier les doublons MAC déclarés dans les configurations des invités visibles. | Oui | Oui |
 
-Les deux outils de supervision Proxmox utilisent des requêtes GET. Le collecteur de paquets Debian intégré à l'audit Python lance une commande de consultation via le Guest Agent. Voir la [matrice des accès](#matrice-des-accès).
 
 ---
 
@@ -191,6 +216,7 @@ L'environnement actuel utilise :
 - Node.js et npm ;
 - TypeScript ;
 - Ollama accessible par API ;
+- `ip` fourni par iproute2 avec prise en charge de JSON pour l’inventaire réseau local ;
 - Git ;
 - pytest pour les tests Python.
 
@@ -242,7 +268,7 @@ npm run build
 
 LabPilot utilise un fichier `.env` local pour les paramètres propres à l'installation.
 
-Le fichier `.env.example` fournit un modèle sans secrets réels.
+Le fichier [`.env.example`](.env.example) fournit un modèle avec des valeurs fictives.
 
 Créer le fichier local si nécessaire :
 
@@ -255,13 +281,126 @@ Ne pas écraser un `.env` existant contenant une configuration valide.
 
 ### Ollama
 
-La configuration doit notamment définir l'adresse de l'API Ollama et le modèle utilisé, conformément aux variables attendues par le code.
+#### Configuration et migration
 
-Exemple d'adresse :
+Définir explicitement les deux variables dans le `.env` local. Une ancienne
+configuration limitée à l’URL et au modèle doit être complétée.
 
-```text
-OLLAMA_URL=http://<ADRESSE_OLLAMA>:11434
-```
+- `OLLAMA_URL` sélectionne l’unique origine opérationnelle pour les deux clients
+  conversationnels et pour `etat_ollama`.
+- `OLLAMA_ALLOWED_ENDPOINTS` définit les origines autorisées, séparées par des
+  virgules. Elles restent des choix possibles, sans sélection automatique ni
+  destination de secours.
+- `OLLAMA_MODEL` indique le modèle demandé par les agents. L’exemple utilise
+  `qwen3:8b`.
+- `OLLAMA_BUDGET_RESULTATS_RESEAU_OCTETS` règle la vue réseau TypeScript.
+  La valeur par défaut est 2048 octets par requête. Voir le
+  [budget de présentation](#budget-de-présentation-des-résultats-réseau-à-ollama).
+
+Les deux variables de destination peuvent résider dans le même `.env`. Leur
+séparation est logique. Le même administrateur peut actuellement modifier
+les deux valeurs.
+
+| Exemple fictif | `OLLAMA_URL` | `OLLAMA_ALLOWED_ENDPOINTS` |
+| --- | --- | --- |
+| IPv4 locale | `http://127.0.0.1:11434` | `http://127.0.0.1:11434` |
+| IPv4 privée distante | `http://10.23.45.67:11434` | `http://10.23.45.67:11434` |
+| IPv6 ULA | `http://[fd12:3456:789a::10]:11434` | `http://[fd12:3456:789a::10]:11434` |
+| DNS privé | `http://ollama.exemple.test:11434` | `http://ollama.exemple.test:11434` |
+| HTTPS avec DNS | `https://ollama.exemple.test:443` | `https://ollama.exemple.test:443` |
+| Plusieurs origines | `https://ollama.exemple.test:443` | `https://ollama.exemple.test:443,http://127.0.0.1:11434` |
+
+#### Autorisation des origines
+
+L’origine canonique doit correspondre exactement à une entrée autorisée.
+Le schéma `http` ou `https` en minuscules et le port explicite (1 à 65535,
+sans zéro initial) sont obligatoires. Un seul slash final est facultatif.
+Les espaces ASCII extérieurs aux entrées de la liste sont tolérés. Une
+entrée vide, une origine invalide ou un doublon après normalisation invalide
+la politique entière. Les identifiants intégrés à l’URL, chemins, requêtes,
+fragments, antislashs et caractères encodés sont refusés.
+
+- Les IP littérales admissibles couvrent `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `127.0.0.0/8`, `fc00::/7` et `::1`. Une IPv4 utilise
+  quatre octets décimaux sans zéro initial. Une IPv6 est entre crochets, sans
+  zone ni terminaison IPv4 à points. Les formes IPv4 mappées ou encapsulées
+  sont refusées.
+- Les noms DNS comportent au moins deux labels ASCII de 1 à 63 caractères,
+  pour 253 caractères au maximum hors point final. Chaque label commence et
+  finit par un caractère alphanumérique et peut contenir des tirets. Le dernier
+  label commence par une lettre. La casse et un point final sont normalisés.
+  Les noms courts, `localhost`, le suffixe `.localhost`, les labels `xn--`
+  et les jokers sont refusés. Une autorisation DNS est distincte d’une
+  autorisation IP, même si les destinations coïncident.
+
+#### Résolution et connexions
+
+Pour un nom DNS autorisé, LabPilot soumet le nom absolu (avec point final)
+au résolveur système via `getaddrinfo`. Le résultat dépend de la configuration
+du système, qui peut notamment utiliser les fichiers d’hôtes, NSS ou une
+infrastructure DNS privée comme Pi-hole. Une IP littérale évite la résolution.
+
+Les deux runtimes partagent le programme Python de résolution et le
+supervisent séparément. Le budget DNS est de trois secondes, avec au plus
+64 adresses et un canal interne de 8 Kio. Une réponse vide, invalide, hors
+délai ou contenant une adresse interdite invalide toute la résolution. Les
+plages explicites s’appliquent aux réponses DNS, avec exclusion du bouclage
+IPv4 et IPv6. Les zones IPv6 sont refusées. Après déduplication, LabPilot
+prend la première adresse dans l’ordre IPv4 puis IPv6, par valeur numérique
+croissante dans chaque famille. Il n’y a ni cache applicatif ni seconde
+résolution après sélection, ni repli vers une autre adresse.
+
+Chaque superviseur suit au plus un enfant et refuse une nouvelle résolution
+tant que sa terminaison reste incertaine. Python tente une récupération
+bornée à 200 ms après terminaison forcée, puis confie l’attente à un fil
+d’arrière-plan si nécessaire. Node.js attend la fermeture de l’enfant de
+façon asynchrone. La création et la récupération dépendent du système.
+Un enfant bloqué dans le noyau peut retarder la reprise.
+
+#### HTTP et HTTPS
+
+Les clients se connectent directement à l’IP et au port retenus, contrôlent
+le pair avant l’émission HTTP et conservent le `Host` canonique avec le port
+explicite. Les connexions sont à usage unique. Les redirections, les proxies
+implicites et les reconnexions implicites sont refusés.
+
+En HTTPS, la chaîne de confiance et le SAN exact sont contrôlés avant
+l’émission HTTP. Pour une origine DNS, le nom approuvé sert au SNI et au
+contrôle du SAN DNS, sans joker ni repli vers le Common Name. Pour une IP,
+le SAN IP doit correspondre à l’adresse. Python et Node.js utilisent
+leurs magasins de confiance. Une autorité privée peut devoir être installée
+ou configurée séparément dans les deux environnements.
+
+HTTP ne chiffre pas les échanges et n’authentifie pas cryptographiquement
+le serveur. Une résolution compromise peut diriger une origine HTTP vers
+un autre hôte privé admissible. Privilégier HTTPS pour les destinations
+distantes. En production, la politique applicative doit être complétée par
+un filtrage réseau sortant.
+
+#### Consultation de l’état Ollama
+
+`etat_ollama()` utilise l’origine configurée et un seul plan de connexion
+par invocation, avec au maximum une résolution DNS. Il consulte successivement
+`GET /api/version`, `GET /api/tags` et `GET /api/ps`. Chaque GET utilise une
+nouvelle connexion, avec un délai de socket de cinq secondes. Les trois
+lectures successives ne constituent pas un instantané atomique et le délai
+de socket ne plafonne pas la durée globale de l’appel.
+
+Le résultat nominal conserve `disponible`, `version`, `modeles` et
+`modeles_actifs`. Une liste vide signifie que l’API a effectivement renvoyé
+une liste vide. Une erreur interrompt les lectures et remonte par le contrat
+d’erreur du pont, sans résultat partiel.
+
+#### Limites d’exploitation Ollama
+
+Les suites utilisent des sources fictives. Les équipements réels et la
+chaîne TLS du déploiement restent à valider après autorisation. Les requêtes
+conversationnelles n’ont pas de délai global absolu ni de plafond global de
+taille des réponses HTTP. Les protections applicatives supposent un runtime
+et une administration de confiance. Les options de lancement Node.js,
+dont `--tls-keylog` via la ligne de commande ou `NODE_OPTIONS`, peuvent
+activer l’écriture des clés de session TLS. Cette journalisation relève de
+la configuration du processus de production.
 
 ### Home Assistant
 
@@ -499,6 +638,8 @@ Les noms ci-dessous correspondent aux contrôles des sources publiques de réfé
 | Lancement de l'inventaire Debian | `POST /nodes/{node}/qemu/{vmid}/agent/exec` | Exécution via le Guest Agent sur `/vms/{vmid}`. Les sources de référence vérifient `VM.GuestAgent.Unrestricted`. |
 | Suivi de l'inventaire Debian | `GET /nodes/{node}/qemu/{vmid}/agent/exec-status?pid={pid}` | Statut du processus invité sur la même VM. Les sources de référence vérifient également `VM.GuestAgent.Unrestricted`. |
 
+Le collecteur de paquets Debian est interne à l’[audit CVE Python](#audit-cve-des-vm-proxmox). Il lance une commande fixe de consultation via le Guest Agent et requiert les permissions propres à `exec` et `exec-status` indiquées ci-dessus.
+
 `PVEAuditor` est un point de départ pour la consultation si ses droits couvrent les ressources prévues. Le droit d'exécution du Guest Agent permet des opérations plus larges que la commande fixe utilisée par LabPilot. L'attribuer uniquement si le collecteur Debian est nécessaire, sur le périmètre de VM retenu. [Contrôles des ressources du cluster](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm) · [Contrôles du Guest Agent](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm)
 
 ### 7. Stocker le secret localement
@@ -572,6 +713,821 @@ test -f certs/proxmox-root-ca.pem \
 ```
 
 Si le fichier est absent ou invalide, l'outil doit signaler une erreur plutôt que désactiver la validation du certificat.
+
+---
+
+## Outils réseau
+
+### Disponibilité et utilisation
+
+Les quatre outils sont enregistrés en Python et en TypeScript. Les appels
+ci-dessous illustrent les noms et arguments reconnus par les catalogues.
+Les identifiants sont fictifs. Les outils réseau Proxmox utilisent exclusivement
+des requêtes GET de consultation. Les droits requis dépendent des routes
+et des ACL, détaillées dans les sections ci-dessous.
+
+| Outil | Exemple d’arguments | Périmètre |
+| --- | --- | --- |
+| `etat_reseau_local` | `{}` | Interfaces, adresses et routes de l’espace réseau du processus LabPilot. |
+| `inventaire_reseau_noeud_proxmox` | `{"noeud":"pve-exemple"}` | Configuration déclarée et activité rapportée d’un nœud visible. |
+| `inventaire_reseau_invite_proxmox` | `{"vmid":101}` ou `{"vmid":101,"observer":true}` | Configuration courante d’un invité visible, avec observation facultative d’un invité actif. |
+| `audit_mac_proxmox` | `{}` | Doublons MAC déclarés dans les configurations courantes des invités visibles, arrêtés compris. |
+
+Les deux outils sans paramètre refusent tout argument. Le VMID doit être
+un entier strictement positif compatible avec les entiers sûrs de
+JavaScript. Le booléen `observer` vaut `false` par défaut. Les outils
+refusent les arguments supplémentaires.
+
+Python collecte, normalise et valide les données métier, puis produit
+les résultats et les preuves. TypeScript valide les arguments avant le
+pont, orchestre les outils et projette leurs résultats pour Ollama.
+Le pont transporte le résultat intégral et SQLite conserve les messages
+d’origine. Ollama interprète la vue reçue. Les statuts, compteurs et
+preuves restent définis par les contrats Python.
+
+Les tests hors réseau ont validé le parcours des quatre outils avec un
+pont Python réel, des sources fictives et un client Ollama simulé dans
+les scénarios d’orchestration. La validation sur les équipements réels
+et avec Ollama réel reste à effectuer.
+
+### Budget de présentation des résultats réseau à Ollama
+
+`OLLAMA_BUDGET_RESULTATS_RESEAU_OCTETS` vaut **2048 octets UTF-8** par
+défaut. Une valeur explicite doit être un entier JavaScript sûr et
+strictement positif, écrit en chiffres décimaux. Une valeur invalide
+provoque une erreur de configuration. Le budget porte, à chaque requête,
+sur la somme des contenus des messages des quatre outils réseau, y compris
+les résultats anciens rechargés et les métadonnées de présentation.
+Les autres outils suivent leur chemin habituel. Ce plafond en octets ne
+garantit pas que le contexte complet tienne dans la fenêtre du modèle.
+
+Les résultats reconnus sont transmis intégralement s’ils tiennent dans
+le budget. Sinon, TypeScript réserve les informations essentielles de
+chaque résultat, puis attribue le solde aux résultats les plus récents.
+La vue réduite distingue les statuts et compteurs métier des détails
+omis du contexte. Pour l’audit, les occurrences présentées sont des
+références d’invité et d’interface. Une paire détaillée n’est incluse
+que si ses deux références sont présentes. `evaluations_tronquees`
+reste la valeur produite par Python. Un résultat historique non reconnu est signalé
+sans extrapolation à partir de son contenu. La reconnaissance TypeScript
+contrôle l’enveloppe, la cohérence des compteurs et des statuts, les
+provenances des sections et les références utilisées par la vue. Les
+détails réduits sélectionnent les champs métier affichés, sans recopier
+les champs inconnus ou les sous-objets qui ne sont pas projetés.
+Python reste responsable de la validation complète des adresses, de la
+normalisation des données et de la construction des preuves. Si les
+représentations minimales dépassent le budget, l’appel à Ollama est
+refusé avec un message explicite.
+
+SQLite conserve les messages d’outils intégraux. La projection est
+reconstruite pour chaque requête et les anciens messages restent intacts.
+Les détails omis ne sont pas disponibles dans le contexte transmis au
+modèle. Ollama ne dispose d’aucun outil pour consulter SQLite ou demander
+ces preuves par référence. Le pont Python reçoit toujours le résultat
+intégral et n’impose aucun plafond à la ligne JSON de réponse.
+
+L’orchestrateur exécute les appels d’outils reçus du modèle après validation
+de leurs arguments. L’audit MAC exige un appel à `audit_mac_proxmox`.
+L’orchestrateur ne vérifie pas séparément que cet appel du modèle correspond
+à une autorisation explicite donnée par l’utilisateur. Une instruction
+adressée au modèle ne constitue donc pas un contrôle d’autorisation.
+
+### Contrats des outils réseau
+
+Chaque résultat indique la cible, le statut global, les sections et des codes
+de diagnostic associés à leur source. Les sections distinguent les données
+déclarées des observations. Une liste vide connue indique que la source a
+répondu sans élément. Une information inconnue, indisponible, non applicable
+ou non demandée porte un état explicite et une valeur nulle. Le statut global
+décrit la disponibilité des sections demandées. Les statuts sont
+`complete`, `partielle` et `indisponible`. Chaque champ facultatif
+conserve son propre état.
+
+Une source ayant répondu peut déclarer un `nombre_rejets` sans transmettre les
+lignes écartées. Le contrat valide toutes les lignes conservées, émet un
+diagnostic `lignes_rejetees` par source concernée et marque le résultat partiel
+lorsqu'il reste des données exploitables. Une section dont toutes les lignes
+ont été rejetées est indisponible.
+
+Les adresses qualifient leur portée et les routes leur type, y compris les
+types de rejet et de poursuite de recherche (`blackhole`, `unreachable`,
+`prohibit`, `throw`). Une route recensée ne prouve pas qu'un trajet est
+utilisable. L'activité Proxmox distingue une interface signalée inactive
+d'une information manquante ou indisponible.
+
+Les relations déclarées entre interfaces de nœud conservent leur source et
+leur état résolu ou non résolu. Le contrat invité accepte des correspondances
+établies, ambiguës ou non résolues, et distingue une absence d'observation
+d'une observation sans correspondance fournie. Le rapprochement utilise
+uniquement une MAC admissible et unique des deux côtés.
+
+La projection Python sélectionne les champs structurés avant leur transmission
+au pont et exclut les configurations brutes, les commentaires et les messages
+bruts du fournisseur. Les détails réseau peuvent être conservés dans SQLite
+et transmis à une instance Ollama de confiance sur l’infrastructure privée.
+La politique interdit leur transmission à un LLM externe. La configuration
+accepte une URL HTTP ou HTTPS. Le code d’envoi ne contrôle pas que la
+destination configurée est privée et autorisée. Vérifier ce point avant d’utiliser
+des données réelles. Les données réseau réelles doivent rester hors de Git.
+
+### Collecte du réseau local
+
+`etat_reseau_local()` est disponible dans le module Python `labpilot.reseau_local`.
+Sur Linux, il requiert le programme système `ip` d'iproute2 avec le support
+JSON. Les quatre commandes utilisées lisent l'espace réseau visible par
+LabPilot, avec les droits du processus :
+
+```text
+ip -j -details link show
+ip -j address show
+ip -j -4 route show table all
+ip -j -6 route show table all
+```
+
+Le collecteur conserve les interfaces, leur MAC lorsqu'elle s'applique, leurs
+états administratif et opérationnel, et les relations parent et maître
+rapportées dans le même espace réseau. Il classe les bridges, bonds, VLAN et
+interfaces virtuelles d'après le type de lien rapporté. Une interface Ethernet
+est classée physique lorsqu'un bus matériel reconnu est signalé sans type de
+lien virtuel. Un nom d'interface seul laisse son type inconnu.
+
+Les adresses IPv4 et IPv6 valides sont conservées, avec l'index et le
+`nom_interface_observe` provenant de l'instantané des adresses. L'état
+`rattachement` décrit la comparaison avec l'instantané des liens :
+
+- `confirme` signifie que l'index et le nom concordent. Cette concordance
+  ne garantit pas l'identité de l'interface dans le temps.
+- `absent_instantane_liens` signifie que l'index manque dans un inventaire
+  de liens complet.
+- `index_et_nom_incoherents` signale un même index avec des noms différents.
+- `non_verifiable` signifie qu'une donnée nécessaire manque, par exemple le nom
+  observé ou un lien qui peut avoir été omis d'une collecte partielle.
+
+Les divergences signalées par `instantanes_incoherents` rendent le résultat
+partiel et ne comptent pas comme des lignes rejetées.
+
+Les routes IPv4 et IPv6 conservent leurs tables, types, métriques et sauts
+lorsqu'ils sont fournis, y compris les routes de rejet. Les destinations par
+défaut deviennent `0.0.0.0/0` ou `::/0`, et les destinations hôtes reçoivent
+un préfixe `/32` ou `/128`. Avec ces options, iproute2 omet la table `main`
+et le type `unicast`. Une métrique absente reste inconnue. Une route avec
+`nhid` conserve sa `reference_nexthop` et les sauts explicitement observés.
+Si la référence figure seule, `sauts: null` indique une résolution
+indisponible et le diagnostic `nexthop_non_resolu` rend le résultat partiel.
+Une liste `sauts: []` signifie qu'aucun saut n'est présent dans la réponse.
+Aucun appel supplémentaire ne développe ces références.
+L'inventaire décrit des instantanés successifs, sans déterminer la route
+effective d'un flux ni la connectivité d'un équipement.
+
+Le délai de deux secondes par commande est mesuré depuis l'instant qui
+précède son lancement. Le temps restant est partagé entre la lecture de stdout
+et l'attente de la fin du processus, y compris si stdout se ferme avant sa
+terminaison. La création du processus par le système ne peut pas être
+interrompue par ce délai. Le décodage et la normalisation se font après la
+terminaison du processus.
+
+La lecture de stdout est plafonnée à 1 Mio par commande et stderr est écarté.
+En cas de dépassement ou d'erreur de lecture, LabPilot ferme le pipe, envoie
+`SIGKILL` si le processus tourne encore, puis attend au plus 200 ms pour
+récupérer son statut. Le noyau peut différer la terminaison d'un processus
+bloqué en attente non interruptible. Cette attente de nettoyage est distincte
+du délai de collecte. Sous CPython sur Linux, si le délai de nettoyage
+expire, le destructeur de `Popen` tente une récupération non bloquante et
+conserve le processus encore actif pour les nettoyages effectués lors des
+lancements suivants. Un enfant qui termine après cette tentative peut donc
+rester zombie jusqu'au prochain nettoyage ou à la sortie du parent. Les
+autres sources continuent d'être traitées. Les tests simulent les quatre
+commandes avec des données fictives.
+
+### Réseau d'un nœud Proxmox
+
+`inventaire_reseau_noeud_proxmox(noeud)` est disponible dans
+`labpilot.reseau_proxmox`. Il vérifie d'abord le nom du nœud et sa présence dans
+`GET /api2/json/cluster/resources`. Il consulte ensuite uniquement ce nœud via
+`GET /api2/json/nodes/{node}/network`, avec le transport HTTPS Proxmox commun
+et son délai de 10 secondes par requête. Un nœud absent de l'inventaire visible
+ou explicitement signalé hors ligne arrête la collecte avant la seconde requête.
+
+- `configuration` présente les noms et types déclarés, les VLAN explicitement
+  renseignés, les relations port, membre et parent, ainsi que les adresses,
+  préfixes et passerelles IPv4/IPv6 disponibles.
+- `activite` présente l'indicateur `active` rapporté par Proxmox. Une valeur
+  manquante ou nulle reste inconnue. Une erreur de collecte peut rendre la
+  section indisponible. Une activité signalée ne confirme ni la connectivité
+  ni l'application de la configuration déclarée.
+- Une relation est résolue si son nom ou son alias identifie une seule interface
+  acceptée. Une référence absente, masquée ou ambiguë reste non résolue.
+  Les doublons sont écartés. Les lignes invalides sont comptées séparément
+  dans les deux sections afin de préserver les données exploitables. Un alias
+  syntaxiquement valide compte dans les ambiguïtés même lorsqu'un autre alias
+  invalide fait rejeter la configuration de son interface.
+
+Une adresse fournie sans préfixe exploitable est écartée et comptée dans
+`lignes_rejetees` pour la section configuration. Les autres adresses valides
+restent visibles. Si aucune adresse exploitable ne reste après un rejet, le
+champ `adresses` est indisponible. En l'absence de données d'adresse et de
+rejet, il reste inconnu. Un préfixe déjà fourni dans `cidr` ou `cidr6` est
+restitué tel qu'il a été fourni par l'API.
+
+Le statut `complete` indique que les collectes et la projection ont réussi
+selon le contrat. La visibilité des interfaces dépend des ACL et certaines
+relations peuvent rester non résolues.
+
+La visibilité du nœud dépend du token et des ACL effectives. La source publique
+de l'API permet à un utilisateur authentifié de demander la liste des réseaux
+et filtre certains bridges selon les droits SDN, notamment `SDN.Audit` et
+`SDN.Use`. Vérifier les règles de la version installée et les ressources
+visibles avec le token configuré avant toute décision de changement de droits.
+Aucune permission n'a été vérifiée sur un équipement réel. [API réseau Proxmox](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Network.pm)
+
+Les champs et leur disponibilité peuvent varier selon la version. Le schéma
+déclare les VLAN et `netmask6` comme entiers, mais l'implémentation du GET
+peut transmettre des chaînes décimales issues de la configuration. Le
+collecteur les convertit avant la validation. `vlan-id` identifie une interface
+VLAN, `ovs_tag` est le tag d'un port OVS et `bridge-access` est le VLAN
+d'accès d'un port de bridge. Le champ `vlan` du contrat ne peut porter
+qu'un identifiant par interface. Plusieurs valeurs distinctes sont signalées
+par un rejet de configuration. Le GET construit `altnames` comme une liste
+de noms et `vlan-raw-device` désigne le parent VLAN sous forme textuelle.
+Le parseur courant renseigne `active` avec `1` pour les interfaces relevées
+avec le drapeau `IFF_UP`. Le collecteur accepte aussi les booléens et la
+valeur numérique `0` lorsqu'ils sont fournis, et laisse un champ absent
+inconnu. [Schéma et construction de la réponse GET](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Network.pm#L309) · [Parseur réseau Proxmox](https://github.com/proxmox/pve-common/blob/master/src/PVE/Network/Interfaces.pm)
+
+Le collecteur ne déduit ni le type ni l'identifiant VLAN du nom de l'interface. Le transport
+commun retourne uniquement `data`, ce qui ne permet pas de détecter les
+changements en attente signalés ailleurs dans la réponse API. Les commentaires,
+scripts et corps bruts sont exclus des résultats. L'inventaire se limite au
+nœud demandé.
+
+### Configuration réseau des invités Proxmox
+
+`inventaire_reseau_invite_proxmox(vmid, observer=False)` est disponible dans
+`labpilot.reseau_proxmox`. Il résout le type et le nœud de l'invité visible
+via `GET /api2/json/cluster/resources`, puis lit la configuration de cette
+seule machine, y compris si elle est arrêtée :
+
+- QEMU utilise `GET /api2/json/nodes/{node}/qemu/{vmid}/config?current=1`.
+- LXC utilise `GET /api2/json/nodes/{node}/lxc/{vmid}/config?current=1`.
+
+`current=1` sélectionne la configuration courante selon Proxmox, sans les
+changements en attente. Par défaut (`observer=False`), la section
+`observation` reste `non_demande` et aucune requête d'observation n'est
+émise. Les sources publiques vérifient `VM.Audit` sur `/vms/{vmid}` pour
+ces deux routes. Vérifier les droits effectifs sur la version installée.
+[API QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm#L1851) · [API LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC/Config.pm#L22)
+
+Seules les interfaces `netN` sont traitées. Pour QEMU, le collecteur reconnaît
+la notation `modèle=MAC` et la forme `model=…,macaddr=…`. Il projette la MAC,
+le bridge, le tag VLAN et les trunks, dont les plages explicites sont
+converties en listes d'identifiants. Pour LXC, il utilise `name`, `hwaddr`,
+`bridge`, `tag`, `trunks` et `ip`/`ip6`. Les trunks LXC sont des listes
+séparées par des points-virgules. Les adresses statiques doivent contenir leur
+préfixe. Les modes `dhcp`, `manual` et, en IPv6, `auto` ne produisent pas
+d'adresse statique. [Format QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Network.pm#L44) · [Format LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/LXC/Config.pm#L840)
+
+Dans les lignes de configuration, `modele` restitue le modèle QEMU déclaré
+et `type_interface` le type LXC déclaré. Les champs réservés à l'autre type
+d'invité sont `non_applicable`. Les passerelles sont normalisées, avec
+l'IPv4 avant l'IPv6. LXC restitue ses adresses, modes et passerelles de
+`netN` avec la provenance `source_configuration_ip: configuration_lxc`
+lorsqu'une valeur IP est déclarée.
+
+Pour QEMU, le collecteur associe `netN` à `ipconfigN` par leur indice
+numérique uniquement, dans la même réponse de configuration. Il restitue
+les valeurs déclarées `ip`, `ip6`, `gw` et `gw6` avec la provenance
+`source_configuration_ip: cloud_init`. Les adresses statiques utilisent
+CIDR, `dhcp` et `manual` sont acceptés par les validateurs Proxmox, et
+`auto` s'applique à IPv6. Une passerelle n'est retenue qu'avec une adresse
+statique valide de la même famille. Proxmox documente des valeurs de repli,
+dont DHCP IPv4 lorsque Cloud-Init est activé et qu'aucune adresse n'est
+déclarée. LabPilot laisse les champs manquants à `inconnu`.
+[Schéma Cloud-Init QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Network.pm#L146) · [Validateurs IP Proxmox](https://github.com/proxmox/pve-common/blob/master/src/PVE/JSONSchema.pm#L549)
+
+Une déclaration Cloud-Init orpheline, ambiguë ou invalide est comptée dans
+`lignes_rejetees`. Elle ne crée aucune interface et ne fait pas perdre les
+champs valides de `netN`. Lorsqu'une famille IP est invalide, les valeurs
+exploitables de l'autre famille restent disponibles.
+
+Le collecteur reconnaît les références `user`, `meta`, `vendor` et
+`network` de `cicustom`. Les trois premières, seules ou combinées sans
+`network`, ne changent pas le statut réseau. Le diagnostic
+`cloud_init_reseau_personnalise` indique qu'un snippet réseau peut supplanter
+le réseau généré par Proxmox. Le diagnostic
+`cloud_init_personnalisation_invalide` indique que la présence d'un
+remplacement ne peut pas être déterminée. Ces diagnostics qualifient toute
+la section configuration. Le résultat devient partiel si des interfaces
+exploitables restent disponibles. La personnalisation n'augmente pas le
+nombre de lignes rejetées.
+
+Dans les deux cas, les champs `netN` et `ipconfigN` valides restent visibles
+comme déclarations Proxmox. La provenance `cloud_init` identifie leur origine
+et le diagnostic doit accompagner toute interprétation de ces valeurs.
+Le collecteur vérifie la forme des références sans vérifier l'existence du
+stockage ou des snippets. Il ne consulte et ne restitue ni les références ni
+leur contenu. Les déclarations ne prouvent ni l'exécution de Cloud-Init,
+ni l'application de la configuration, ni l'existence d'une interface, d'une
+adresse utilisée ou d'une route active dans l'invité.
+[Schéma `cicustom`](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer.pm#L740) · [Générateur Cloud-Init Proxmox](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Cloudinit.pm#L568)
+
+Les propriétés inconnues de `netN`, les commentaires, les identifiants
+Cloud-Init, les clés SSH et les configurations brutes sont exclus de la
+projection. Une propriété dupliquée ou invalide dans les champs traités de
+`netN` fait rejeter son interface. Les autres interfaces restent disponibles.
+
+### Observation et corrélation des interfaces invitées
+
+Avec `observer=True`, la collecte exploite l'état de fonctionnement fourni
+par l'inventaire du cluster. Pour un invité arrêté, l'observation est
+`non_applicable`. Si l'état n'établit pas que l'invité est en cours
+d'exécution, l'observation est `inconnu`. Dans ces deux cas, seule la
+configuration est demandée après résolution de la cible. Un changement
+d'état entre les appels peut rendre l'observation indisponible.
+
+| Type | Route en lecture | Privilège de lecture vérifié dans les sources actuelles |
+| --- | --- | --- |
+| QEMU | `GET /api2/json/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces` | `VM.GuestAgent.Audit` sur `/vms/{vmid}` |
+| LXC | `GET /api2/json/nodes/{node}/lxc/{vmid}/interfaces` | `VM.Audit` sur `/vms/{vmid}` |
+
+QEMU suppose un agent configuré, joignable et compatible avec la commande
+de consultation. Proxmox renvoie un objet `result` contenant les interfaces,
+avec `name`, et éventuellement `hardware-address` et `ip-addresses` (familles
+`ipv4` et `ipv6`). LXC consulte l'espace réseau du conteneur actif et
+renvoie directement un tableau. LabPilot accepte le format moderne
+(`hardware-address`, `ip-addresses`, familles `inet` et `inet6`) ainsi que
+les champs historiques `hwaddr`, `inet` et `inet6` en notation CIDR pour les
+adresses. Lorsque la liste moderne est présente, elle fait foi.
+La disponibilité des routes et les droits effectifs dépendent de la version
+installée. [API QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm#L76) · [Schéma QEMU Guest Agent](https://github.com/qemu/qemu/blob/master/qga/qapi-schema.json) · [API LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC.pm#L2996) · [Collecte LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/LXC.pm#L1215)
+
+La section observée expose le nom, la MAC et les adresses avec leur préfixe.
+La portée est renseignée pour les adresses de bouclage (`host`) et de lien
+local (`link`), et reste inconnue autrement. Les interfaces internes et de
+bouclage restent visibles. Les adresses invalides sont isolées et comptées
+comme rejets, tout comme les interfaces invalides ou dont le nom est
+dupliqué. Les deux sources sont indépendantes. Une erreur de l'une laisse
+les données exploitables de l'autre disponibles. Le diagnostic HTTP reste
+générique lorsque le transport ne dispose pas d'un code plus précis.
+Une erreur structurée de l'agent peut produire `agent_indisponible` ou
+`route_non_supportee`. Les réponses et messages bruts ne sont pas projetés.
+
+Une correspondance est établie uniquement si la MAC normalisée est unique
+dans chaque source et utilisable pour la corrélation. Les MAC nulles,
+broadcast et multicast restent visibles dans les inventaires et sont
+exclues de la corrélation. Les MAC unicast administrées localement restent
+éligibles. Les MAC éligibles de lignes rejetées comptent aussi dans la
+détection des doublons. Pour une MAC commune aux deux sources, un doublon
+produit le diagnostic de section `correspondance_ambigue`, y compris si
+tous ses candidats observés ont été rejetés. Une ligne de correspondance
+est `ambigue` si au moins un candidat reste projeté et `non_resolue`
+sinon. Lorsque l'une des sources est indisponible, aucune ligne de
+corrélation n'est produite. Une différence d'adresse IP
+entre configuration et observation n'est pas un diagnostic. Les diagnostics
+Cloud-Init continuent à qualifier la configuration déclarée.
+
+### Audit des doublons MAC Proxmox
+
+L’implémentation Python est terminée. Le point d’entrée
+`labpilot.audit_mac_proxmox.audit_mac_proxmox()` est disponible sans argument
+et figure dans les catalogues Python et TypeScript.
+
+#### Périmètre, routes et confidentialité
+
+L’audit consulte en lecture seule les configurations courantes déclarées
+des VM QEMU et des conteneurs LXC visibles selon les ACL, y compris les
+invités arrêtés. Il effectue un seul inventaire du cluster et interroge
+chaque cible retenue au plus une fois. Les routes utilisées sont les suivantes.
+
+| Source | Route GET | Permission relevée dans les sources officielles |
+| --- | --- | --- |
+| Inventaire | `/api2/json/cluster/resources?type=vm` | L’API filtre les invités selon `VM.Audit` sur `/vms/{vmid}`. [Route et filtre](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm#L265) · [ACL de visibilité](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm#L586) |
+| Configuration QEMU | `/api2/json/nodes/{node}/qemu/{vmid}/config?current=1` | `VM.Audit` sur `/vms/{vmid}`. [Source QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm#L1851) |
+| Configuration LXC | `/api2/json/nodes/{node}/lxc/{vmid}/config?current=1` | `VM.Audit` sur `/vms/{vmid}`. [Source LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC/Config.pm#L22) |
+
+La version installée et les droits effectifs sur les équipements réels
+restent à vérifier. L’audit utilise le transport HTTPS Proxmox existant,
+avec validation TLS et refus des redirections. Il ne modifie ni les
+équipements ni leurs permissions et n’effectue aucune observation
+d’interface, exécution dans un invité ou collecte de topologie L2.
+Les diagnostics sont assainis. Les configurations brutes, les secrets et
+les en-têtes authentifiés sont exclus du canal et du résultat. La politique
+de confidentialité réseau ci-dessus s’applique aux données de l’audit.
+
+#### Architecture, limites et arrêt
+
+Le point d’entrée appelle une seule fois `audit_mac_collecte.py`. Un
+nouvel interpréteur Python par collecte isole les lectures et réutilise
+les collecteurs de configuration et la projection MAC de
+`reseau_proxmox.py`. Le processus persistant valide et accumule les
+événements JSON sur un canal dédié, séparé du `stdout` du pont.
+`audit_mac_contrats.py` valide la couverture et construit les groupes
+de doublons et les évaluations.
+
+| Limite interne | Effet |
+| --- | --- |
+| 4 lectures simultanées, par lots | Une lecture lente peut retarder le lot suivant. |
+| 500 configurations tentées | Les cibles au-delà du plafond restent non tentées. Aucune relance automatique. |
+| 110 secondes, inventaire compris | L’horloge monotone borne la collecte. Les résultats validés restent disponibles après interruption. |
+| 10 secondes réservées à l’arrêt et à la restitution | L’objectif global est de 120 secondes, avec arrêt forcé après une attente bornée si nécessaire. |
+| 20 000 entrées d’inventaire | Au-delà, l’inventaire est indisponible. |
+| 2 Mio par message interne | Un inventaire trop volumineux est indisponible. Un message de résultat de configuration trop volumineux côté enfant rend cette configuration indisponible. Un message hors limite reçu par le superviseur interrompt la collecte. |
+| 32 Mio pour le canal interne | Le superviseur valide les messages complets encore dans le budget et conserve leurs résultats. Un message coupé à la limite ne compte pas comme résultat. |
+| 200 évaluations détaillées de paires | Le plafond porte sur l’ensemble de l’audit. Toutes les occurrences admissibles des groupes et le nombre exact de paires sont conservés. |
+
+Le canal borne les messages assainis. La lecture des corps HTTP reste
+régie par le transport existant. L’arrêt local peut laisser une requête
+déjà reçue en cours chez Proxmox. Si le noyau retarde la terminaison, un
+unique thread attend et récupère l’enfant résiduel tant que le parent vit.
+Le pont reste disponible après restitution, mais tout nouvel audit est
+refusé tant que l’enfant reste actif. Chaque appel d’audit occupe
+temporairement le pont Python. Le pont fournit une seule réponse JSON finale.
+
+#### Couverture, preuves et interprétation
+
+`recenses` vaut zéro pour un inventaire valide et vide et `null` pour
+un inventaire indisponible. Un groupe d’entrées portant le même VMID
+indexable compte une fois. Les formes mal typées mais indexables
+participent à la détection des ambiguïtés. Seul un VMID entier correctement
+typé peut servir de cible. Chaque groupe ambigu et chaque entrée sans
+VMID indexable compte comme une cible non résolue.
+
+Lorsque `recenses` est connu, il égale la somme de ces six compteurs.
+
+| Compteur | Signification |
+| --- | --- |
+| `cibles_non_resolues` | Cibles invalides ou ambiguës, sans requête de configuration. |
+| `completes` | Configurations exploitables sans limitation détectée. |
+| `partielles` | Données exploitables malgré une limitation, par exemple des lignes rejetées, une clé non canonique écartée ou un `link_down` invalide. |
+| `indisponibles` | Tentatives terminées sans configuration exploitable. |
+| `non_tentees` | Cibles résolues sans annonce de début reçue. |
+| `interrompues` | Tentatives annoncées sans résultat final validé. L’annonce précède l’émission effective du GET. |
+
+Le statut `complete` décrit la couverture des configurations, y compris
+un inventaire valide et vide. Une erreur annoncée après le dernier
+résultat peut donc coexister avec ce statut. Le diagnostic d’exécution
+reste présent et les preuves sont conservées. Le statut `partielle`
+indique qu’une partie seulement des données est exploitable.
+`indisponible` couvre un inventaire en échec ou un inventaire non vide
+sans configuration exploitable.
+
+- `doublon_declare` qualifie un groupe avec au moins deux occurrences
+  validées sur des interfaces distinctes. Les indices supplémentaires
+  issus de lignes rejetées peuvent rester dans ce groupe.
+- `indice_a_confirmer` qualifie un groupe de plusieurs occurrences
+  avec moins de deux déclarations validées. Un indice ne fournit aucune
+  preuve de raccordement.
+- `aucun_doublon_detecte` s’applique aux seules données exploitées. Une
+  collecte partielle ne permet pas de conclure à l’absence de doublons
+  parmi les invités non couverts. La visibilité des ACL limite aussi
+  la portée d’un audit complet.
+
+Les occurrences sont identifiées par VMID et clé `netN` canonique au sein
+d’une même MAC normalisée. Les MAC nulles, broadcast et multicast sont
+exclues. Les catégories `meme_invite`, `meme_noeud`, `inter_noeuds` et
+`mixte_qemu_lxc` sont cumulables. Les évaluations détaillent le scénario
+de fonctionnement des paires et privilégient les paires validées, puis
+les paires mixtes, puis les paires d’indices. `evaluations_tronquees`
+signale une limite de restitution indépendante de la couverture.
+
+Bridge, VLAN, trunks et `link_down` décrivent le raccordement déclaré.
+Un `link_down` absent reste inconnu et une valeur invalide est indisponible.
+Un doublon déclaré ne prouve aucun conflit réseau. L’audit n’établit
+pas de domaine L2 commun et restitue un risque `indetermine`.
+
+#### Exemples fictifs du résultat Python
+
+<details>
+<summary>Collecte complète sans doublon</summary>
+
+```json
+{
+  "statut": "complete",
+  "perimetre": {"visibilite": "invites_visibles_par_acl", "configuration": "courante"},
+  "couverture": {
+    "recenses": 1,
+    "cibles_non_resolues": 0,
+    "completes": 1,
+    "partielles": 0,
+    "indisponibles": 0,
+    "non_tentees": 0,
+    "interrompues": 0
+  },
+  "constat": "aucun_doublon_detecte",
+  "groupes": [],
+  "nombre_paires": 0,
+  "evaluations_tronquees": false,
+  "diagnostics": []
+}
+```
+
+</details>
+
+<details>
+<summary>Doublon déclaré entre deux invités</summary>
+
+```json
+{
+  "statut": "complete",
+  "perimetre": {"visibilite": "invites_visibles_par_acl", "configuration": "courante"},
+  "couverture": {
+    "recenses": 2,
+    "cibles_non_resolues": 0,
+    "completes": 2,
+    "partielles": 0,
+    "indisponibles": 0,
+    "non_tentees": 0,
+    "interrompues": 0
+  },
+  "constat": "doublons_declares_detectes",
+  "groupes": [
+    {
+      "mac": "02:00:5e:00:53:01",
+      "constat": "doublon_declare",
+      "categories": ["inter_noeuds", "mixte_qemu_lxc"],
+      "membres": [
+        {
+          "vmid": 101,
+          "type": "qemu",
+          "noeud": "pve-exemple-a",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "actif"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        },
+        {
+          "vmid": 102,
+          "type": "lxc",
+          "noeud": "pve-exemple-b",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "arrete"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        }
+      ],
+      "nombre_paires": 1,
+      "evaluations": [
+        {
+          "paire": [0, 1],
+          "constat": "doublon_declare",
+          "scenario": "actif_arrete",
+          "risque": "indetermine",
+          "preuves": ["mac_declaree_identique"],
+          "limitations": ["domaine_l2_non_etabli", "aucune_observation_reseau"]
+        }
+      ],
+      "evaluations_tronquees": false
+    }
+  ],
+  "nombre_paires": 1,
+  "evaluations_tronquees": false,
+  "diagnostics": []
+}
+```
+
+</details>
+
+<details>
+<summary>Collecte partielle avec indice à confirmer</summary>
+
+```json
+{
+  "statut": "partielle",
+  "perimetre": {"visibilite": "invites_visibles_par_acl", "configuration": "courante"},
+  "couverture": {
+    "recenses": 2,
+    "cibles_non_resolues": 0,
+    "completes": 1,
+    "partielles": 1,
+    "indisponibles": 0,
+    "non_tentees": 0,
+    "interrompues": 0
+  },
+  "constat": "indices_a_confirmer",
+  "groupes": [
+    {
+      "mac": "02:00:5e:00:53:01",
+      "constat": "indice_a_confirmer",
+      "categories": ["inter_noeuds", "mixte_qemu_lxc"],
+      "membres": [
+        {
+          "vmid": 101,
+          "type": "qemu",
+          "noeud": "pve-exemple-a",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "actif"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        },
+        {
+          "vmid": 102,
+          "type": "lxc",
+          "noeud": "pve-exemple-b",
+          "interface": "net0",
+          "qualite": "indice_ligne_rejetee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "arrete"},
+          "bridge": {"etat": "inconnu", "valeur": null},
+          "vlan": {"etat": "inconnu", "valeur": null},
+          "trunks": {"etat": "inconnu", "valeur": null},
+          "link_down": {"etat": "inconnu", "valeur": null}
+        }
+      ],
+      "nombre_paires": 1,
+      "evaluations": [
+        {
+          "paire": [0, 1],
+          "constat": "indice_a_confirmer",
+          "scenario": "actif_arrete",
+          "risque": "indetermine",
+          "preuves": ["mac_identique_avec_indice"],
+          "limitations": ["domaine_l2_non_etabli", "aucune_observation_reseau"]
+        }
+      ],
+      "evaluations_tronquees": false
+    }
+  ],
+  "nombre_paires": 1,
+  "evaluations_tronquees": false,
+  "diagnostics": [{"source": "configuration_courante", "code": "lignes_rejetees", "vmid": 102, "nombre": 1}]
+}
+```
+
+</details>
+
+<details>
+<summary>Interruption avec conservation d’un doublon</summary>
+
+```json
+{
+  "statut": "partielle",
+  "perimetre": {"visibilite": "invites_visibles_par_acl", "configuration": "courante"},
+  "couverture": {
+    "recenses": 4,
+    "cibles_non_resolues": 0,
+    "completes": 2,
+    "partielles": 0,
+    "indisponibles": 0,
+    "non_tentees": 1,
+    "interrompues": 1
+  },
+  "constat": "doublons_declares_detectes",
+  "groupes": [
+    {
+      "mac": "02:00:5e:00:53:01",
+      "constat": "doublon_declare",
+      "categories": ["inter_noeuds", "mixte_qemu_lxc"],
+      "membres": [
+        {
+          "vmid": 101,
+          "type": "qemu",
+          "noeud": "pve-exemple-a",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "actif"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        },
+        {
+          "vmid": 102,
+          "type": "lxc",
+          "noeud": "pve-exemple-b",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "arrete"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        }
+      ],
+      "nombre_paires": 1,
+      "evaluations": [
+        {
+          "paire": [0, 1],
+          "constat": "doublon_declare",
+          "scenario": "actif_arrete",
+          "risque": "indetermine",
+          "preuves": ["mac_declaree_identique"],
+          "limitations": ["domaine_l2_non_etabli", "aucune_observation_reseau"]
+        }
+      ],
+      "evaluations_tronquees": false
+    }
+  ],
+  "nombre_paires": 1,
+  "evaluations_tronquees": false,
+  "diagnostics": [{"source": "audit", "code": "budget_temps_atteint"}]
+}
+```
+
+</details>
+
+<details>
+<summary>Couverture complète avec erreur d’exécution</summary>
+
+```json
+{
+  "statut": "complete",
+  "perimetre": {"visibilite": "invites_visibles_par_acl", "configuration": "courante"},
+  "couverture": {
+    "recenses": 2,
+    "cibles_non_resolues": 0,
+    "completes": 2,
+    "partielles": 0,
+    "indisponibles": 0,
+    "non_tentees": 0,
+    "interrompues": 0
+  },
+  "constat": "doublons_declares_detectes",
+  "groupes": [
+    {
+      "mac": "02:00:5e:00:53:01",
+      "constat": "doublon_declare",
+      "categories": ["inter_noeuds", "mixte_qemu_lxc"],
+      "membres": [
+        {
+          "vmid": 101,
+          "type": "qemu",
+          "noeud": "pve-exemple-a",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "actif"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        },
+        {
+          "vmid": 102,
+          "type": "lxc",
+          "noeud": "pve-exemple-b",
+          "interface": "net0",
+          "qualite": "validee",
+          "source": "proxmox_config_courante",
+          "etat": {"etat": "connu", "valeur": "arrete"},
+          "bridge": {"etat": "connu", "valeur": "vmbr-exemple"},
+          "vlan": {"etat": "connu", "valeur": 20},
+          "trunks": {"etat": "connu", "valeur": []},
+          "link_down": {"etat": "connu", "valeur": false}
+        }
+      ],
+      "nombre_paires": 1,
+      "evaluations": [
+        {
+          "paire": [0, 1],
+          "constat": "doublon_declare",
+          "scenario": "actif_arrete",
+          "risque": "indetermine",
+          "preuves": ["mac_declaree_identique"],
+          "limitations": ["domaine_l2_non_etabli", "aucune_observation_reseau"]
+        }
+      ],
+      "evaluations_tronquees": false
+    }
+  ],
+  "nombre_paires": 1,
+  "evaluations_tronquees": false,
+  "diagnostics": [{"source": "audit", "code": "collecte_interrompue"}]
+}
+```
+
+</details>
+
+### Limites d’exploitation
+
+- Le pont Python accepte un seul appel à la fois et rejette immédiatement
+  les appels concurrents. TypeScript ne fixe ni délai par appel ni plafond
+  pour la taille d’une ligne JSON. Le budget de projection s’applique après
+  réception du résultat intégral.
+- L’arrêt brutal du pont peut perdre les résultats encore en mémoire.
+  Le redémarrage n’est pas automatique et l’arrêt immédiat d’un enfant
+  d’audit n’est pas garanti si le pont disparaît brutalement.
+- La limite de dix cycles d’orchestration ne plafonne pas le nombre total
+  d’outils exécutés dans un échange. Plusieurs appels peuvent être proposés
+  dans un même cycle.
+- LabPilot ne configure pas explicitement `num_ctx` et ne gère pas la taille
+  globale de l’historique Ollama. Une conversation volumineuse peut épuiser
+  le budget des représentations minimales, même en mode réduit.
+
+La maîtrise des appels, du cycle de vie du pont et de la fenêtre globale de
+contexte relève des phases ultérieures.
 
 ---
 
@@ -659,7 +1615,25 @@ npm run test:ts
 
 La suite standard `npm test` inclut les tests de contrat Python–TypeScript de Home Assistant et de Proxmox, avec transport HTTP et client Ollama simulés. Le scénario Proxmox vérifie les refus 401 et 403, une collecte OS partielle et la réussite d'un appel suivant dans le même processus Python. Les tests Python du transport couvrent aussi les délais, TLS, les redirections, les réponses invalides et l'assainissement des erreurs.
 
-La validation de référence du chantier 3.1 — Fiabilisation Proxmox — totalise **327 tests Python et 42 tests TypeScript réussis**. La compilation et la vérification des types ont réussi. Cette validation a été effectuée hors réseau.
+La validation hors réseau du chantier 3.3 — Outils réseau — totalise
+**955 tests Python et 218 tests TypeScript réussis**. La suite standard couvre le
+pont Python réel avec des sources fictives, la projection réseau, SQLite et
+l’orchestration avec Ollama simulé. Les 103 cas de configuration et résolution
+du [corpus Ollama](tests/fixtures/ollama_destinations.json) sont exécutés dans
+les deux langages. La projection TypeScript utilise aussi des résultats
+fictifs produits par les contrats Python.
+
+#### Intégration manuelle avec Ollama réel
+
+Exécuter `npm run test:integration` uniquement après autorisation d’accès
+à l’instance Ollama cible. Depuis la racine, préparer la `.venv` et les
+dépendances Node.js, une origine explicitement approuvée par les deux
+variables de [configuration](#ollama), ainsi qu’un modèle installé qui
+prend en charge les appels d’outils. Pour HTTPS, le magasin de confiance
+de Node.js doit reconnaître le certificat de l’instance. Les scénarios
+exercent aussi le pont et l’outil d’état système. Le comportement du modèle dépend de l’installation. Un scénario attend
+aussi un nom de machine précis dans le résultat de l’outil d’état système.
+Consulter le [fichier de test](tests-ts/ollama.test.ts) avant exécution.
 
 ### Vérifier les modifications Git
 
@@ -713,7 +1687,18 @@ Une valeur d'état JSON nulle est comptée comme `unknown`. Un nœud indisponibl
 
 ### Erreur Ollama
 
-Vérifier que le service Ollama est actif, que l'URL est correcte et que le modèle demandé est disponible.
+Vérifier d’abord la configuration décrite dans la section [Ollama](#ollama),
+puis la disponibilité de l’API et du modèle. Les messages sont assainis.
+Le pont conserve le type et le message publics de l’erreur Python.
+
+| Catégorie | Codes et signification |
+| --- | --- |
+| Configuration | `ollama_configuration_absente` / `ollama_configuration_invalide` : origine manquante ou syntaxe refusée. `ollama_schema_non_autorise` : schéma refusé. |
+| Politique | `ollama_politique_absente` / `ollama_politique_invalide` : liste manquante ou invalide. `ollama_destination_non_admissible` : IP hors des plages admises. `ollama_destination_non_approuvee` : origine absente de la politique. |
+| Résolution | `ollama_resolution_echouee` : résolveur en échec ou indisponible. `ollama_resolution_delai_depasse` : budget expiré. `ollama_resolution_vide` : aucune adresse. `ollama_resolution_invalide` : structure, zone ou limite invalide. `ollama_resolution_interdite` : au moins une adresse interdite. |
+| Connexion | `ollama_connexion` : connexion ou échange interrompu. `ollama_delai_depasse` : expiration signalée par le transport. `ollama_pair_inattendu` : IP ou port du pair différents du plan. |
+| TLS | `ollama_tls` : chaîne de confiance ou identité TLS refusée, ou échec de la négociation. Vérifier les magasins de confiance, le SAN exact, la validité du certificat et l’horloge. |
+| Réponse | `ollama_redirection_refusee` : redirection rejetée. `ollama_http` : statut HTTP en erreur. `ollama_reponse_invalide` : réponse ou structure inexploitable. |
 
 ---
 
@@ -794,7 +1779,8 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
 - [x] Déclarer l'outil d'inventaire OS dans les catalogues Python et TypeScript.
 - [x] Finaliser et valider la documentation Proxmox.
 - [x] Ajouter des tests explicites pour les erreurs Proxmox : connexion, authentification, permissions et réponses invalides.
-- [ ] Ajouter des outils réseau.
+- [x] Ajouter des outils réseau.
+- [ ] Valider les outils réseau sur les équipements réels et avec Ollama réel, après autorisation.
 - [ ] Ajouter des outils de stockage.
 - [ ] Ajouter des outils de supervision.
 - [ ] Améliorer les rapports d'état.
@@ -879,40 +1865,31 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
 
 ## 📁 Structure du projet
 
-La structure évolue avec les fonctionnalités. Les principaux composants comprennent :
+Principaux fichiers présents dans le dépôt. Les répertoires d’environnement,
+de données locales et de compilation sont exclus de cette présentation.
 
-```text
-LabPilot/
-├── src/
-│   ├── index.ts
-│   ├── labpilot.ts
-│   ├── types.ts
-│   ├── orchestrateur.ts
-│   ├── ollama-client.ts
-│   ├── pont-python.ts
-│   ├── historique.ts
-│   ├── depot-conversations.ts
-│   └── depot-conversations-sqlite.ts
-├── labpilot/
-│   ├── configuration.py
-│   ├── tools.py
-│   └── bridge.py
-├── tests/
-├── tests-ts/
-├── certs/
-│   └── proxmox-root-ca.pem
-├── data/
-│   └── labpilot.db
-├── .env.example
-├── requirements.txt
-├── package.json
-├── package-lock.json
-└── README.md
-```
-
-Cette représentation est indicative : certains fichiers peuvent évoluer ou être ajoutés au cours du développement.
-
-Les répertoires `data/`, `.venv/`, `node_modules/`, les fichiers `.env` locaux et les certificats propres à l'installation doivent rester hors du dépôt lorsque leur contenu est spécifique à l'environnement.
+| Emplacement | Responsabilité |
+| --- | --- |
+| [`labpilot.py`](labpilot.py), [`labpilot/agent.py`](labpilot/agent.py), [`labpilot/ollama.py`](labpilot/ollama.py) | Démonstration autonome, boucle d’outils et client Ollama Python. |
+| [`labpilot/ollama_securite.py`](labpilot/ollama_securite.py), [`labpilot/ollama_resolution.py`](labpilot/ollama_resolution.py) | Politique, transport sécurisé et programme de résolution système partagé. |
+| [`labpilot/configuration.py`](labpilot/configuration.py), [`labpilot/tools.py`](labpilot/tools.py) | Configuration, catalogue et registre d’exécution Python. |
+| [`labpilot/bridge.py`](labpilot/bridge.py), [`labpilot/json_strict.py`](labpilot/json_strict.py) | Pont Python persistant et contrôle des constantes JSON. |
+| [`labpilot/proxmox_http.py`](labpilot/proxmox_http.py), [`labpilot/proxmox_guest_agent.py`](labpilot/proxmox_guest_agent.py) | Transport Proxmox HTTPS et collecte Debian via le Guest Agent. |
+| [`labpilot/reseau_contrats.py`](labpilot/reseau_contrats.py), [`labpilot/reseau_local.py`](labpilot/reseau_local.py), [`labpilot/reseau_proxmox.py`](labpilot/reseau_proxmox.py) | Contrats réseau, inventaire local et inventaires des nœuds et invités Proxmox. |
+| [`labpilot/audit_mac_proxmox.py`](labpilot/audit_mac_proxmox.py), [`labpilot/audit_mac_collecte.py`](labpilot/audit_mac_collecte.py), [`labpilot/audit_mac_contrats.py`](labpilot/audit_mac_contrats.py) | Point d’entrée, collecte supervisée et contrat d’agrégation de l’audit MAC. |
+| [`labpilot/security_connectors.py`](labpilot/security_connectors.py), [`labpilot/security_contracts.py`](labpilot/security_contracts.py), [`labpilot/nvd_applicability.py`](labpilot/nvd_applicability.py) | Sélection des connecteurs, contrats CVE et évaluation CPE des configurations NVD. |
+| [`labpilot/debian_security.py`](labpilot/debian_security.py), [`labpilot/debian_security_connector.py`](labpilot/debian_security_connector.py) | Rapprochement Debian Security Tracker et connecteur Debian pour l’audit CVE. |
+| [`src/index.ts`](src/index.ts), [`src/terminal.ts`](src/terminal.ts), [`src/configuration.ts`](src/configuration.ts) | Démarrage, terminal interactif et configuration TypeScript. |
+| [`src/labpilot.ts`](src/labpilot.ts), [`src/outils.ts`](src/outils.ts), [`src/types.ts`](src/types.ts) | Catalogue TypeScript, validation des paramètres et types des échanges. |
+| [`src/orchestrateur.ts`](src/orchestrateur.ts), [`src/ollama.ts`](src/ollama.ts), [`src/pont-python.ts`](src/pont-python.ts) | Boucle d’outils, envoi à Ollama et client du pont Python. |
+| [`src/ollama-securite.ts`](src/ollama-securite.ts), [`src/ollama-resolution.ts`](src/ollama-resolution.ts), [`src/environnement-python.ts`](src/environnement-python.ts) | Politique et transport Ollama côté Node.js, supervision DNS et localisation de la venv. |
+| [`src/projection-resultats-reseau.ts`](src/projection-resultats-reseau.ts) | Vue déterministe des résultats réseau destinée à Ollama. |
+| [`src/service-conversations.ts`](src/service-conversations.ts), [`src/historique.ts`](src/historique.ts), [`src/depot-conversations.ts`](src/depot-conversations.ts), [`src/depot-conversations-sqlite.ts`](src/depot-conversations-sqlite.ts) | Service de conversations, historique et dépôt SQLite. |
+| [`tests/`](tests/) | Tests Python des contrats, collecteurs, transports, outils, catalogue et moteur CVE. |
+| [`tests-ts/`](tests-ts/) | Tests TypeScript du catalogue, de l’orchestration, du pont, de la projection et de SQLite. |
+| [`tests/test_ollama_securite.py`](tests/test_ollama_securite.py), [`tests/test_etat_ollama.py`](tests/test_etat_ollama.py), [`tests-ts/ollama-securite.test.ts`](tests-ts/ollama-securite.test.ts) | Corpus commun, transports simulés, démarrage et diagnostic de l’état Ollama via le pont. |
+| [`tests-ts/fixtures/pont_reseau.py`](tests-ts/fixtures/pont_reseau.py), [`tests-ts/fixtures/projection_reseau.py`](tests-ts/fixtures/projection_reseau.py) | Sources réseau fictives pour le pont et résultats générés à partir des contrats Python. |
+| [`.env.example`](.env.example), [`requirements.txt`](requirements.txt), [`package.json`](package.json), [`package-lock.json`](package-lock.json), [`tsconfig.json`](tsconfig.json) | Modèle de configuration publique, dépendances, scripts et compilation. |
 
 ---
 
@@ -955,7 +1932,7 @@ La démarche de sécurité évoluera progressivement : inventaire des systèmes,
 
 ### Audit CVE des VM Proxmox
 
-L'outil `audit_cve_proxmox` automatise les premières étapes de la recherche de vulnérabilités sur les machines virtuelles QEMU en fonctionnement. Il privilégie un connecteur de sécurité spécialisé lorsqu'il est enregistré pour le système détecté ; pour Debian, il utilise le Debian Security Tracker et l'inventaire réel des paquets.
+L’outil Python `audit_cve_proxmox` automatise les premières étapes de la recherche de vulnérabilités sur les machines virtuelles QEMU en fonctionnement. Il privilégie un connecteur de sécurité spécialisé lorsqu'il est enregistré pour le système détecté ; pour Debian, il utilise le Debian Security Tracker et l'inventaire réel des paquets.
 
 **Fonctionnement :**
 1. Collecte les informations du système d'exploitation via `inventaire_os_proxmox` et le QEMU Guest Agent.
@@ -1006,7 +1983,7 @@ Le validateur contrôle la forme des preuves et certaines cohérences nécessair
 
 Pour Debian, un statut officiel `open` reste `potentiellement_affectee` : il ne permet jamais, à lui seul, de confirmer l'applicabilité à la version installée. De même, la comparaison avec une version corrigée ne suffit pas à confirmer qu'une CVE affecte effectivement cette version.
 
-**Limite du validateur :** il vérifie la structure et la cohérence interne des informations déclarées. Il ne consulte pas indépendamment les sources et ne garantit donc pas la véracité d'une preuve externe. La vérification technique complète des CPE, plages de versions affectées et avis fournisseurs reste nécessaire avant une conclusion définitive.
+**Limite du validateur :** il vérifie la structure et la cohérence interne des informations déclarées. Il ne consulte pas indépendamment les sources et ne garantit donc pas la véracité d'une preuve externe. Avant de confirmer une CVE candidate, établir l’applicabilité au produit et à la version installée à partir des CPE, des plages de versions affectées et des avis du fournisseur.
 
 À ce stade, la recherche NVD par mots-clés classe toujours ses résultats comme `candidate` ; ses références documentaires ne constituent pas des preuves d'applicabilité.
 
@@ -1069,6 +2046,7 @@ LabPilot possède un premier socle fonctionnel comprenant :
 - un catalogue d'outils ;
 - une boucle d'appels d'outils avec limite d'itérations ;
 - un historique de conversation persistant avec SQLite ;
+- quatre outils réseau et une projection déterministe pour Ollama ;
 - des outils de supervision du système, du GPU et d'Ollama ;
 - une intégration Home Assistant en lecture seule ;
 - une intégration Proxmox en lecture seule ;

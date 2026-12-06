@@ -1,3 +1,5 @@
+import { OLLAMA_BUDGET_RESULTATS_RESEAU_OCTETS } from "./configuration.js";
+import { preparerMessagesOllama } from "./projection-resultats-reseau.js";
 import {
   convertirResultatEnMessageOutil,
   convertirToolCallEnExecution,
@@ -17,6 +19,7 @@ export class Orchestrateur {
     private readonly pont: PontPython,
     private readonly ollama: OllamaClient,
     private readonly maxIterations = 10,
+    private readonly budgetResultatsReseau = OLLAMA_BUDGET_RESULTATS_RESEAU_OCTETS,
   ) {}
 
   public async executerAppelOutil(
@@ -56,7 +59,7 @@ export class Orchestrateur {
     iteration += 1
   ) {
     const reponse = await this.ollama.chat(
-      historique.obtenir(),
+      preparerMessagesOllama(historique.obtenir(), this.budgetResultatsReseau),
     );
 
     if (

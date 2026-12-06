@@ -1,6 +1,7 @@
-import { request } from "node:http";
-import { OLLAMA_MODEL, OLLAMA_URL } from "./configuration.js";
+import { OLLAMA_ALLOWED_ENDPOINTS, OLLAMA_MODEL, OLLAMA_URL } from "./configuration.js";
+import { autoriserOrigine, echangerChat, ErreurOllama, preparerConnexion } from "./ollama-securite.js";
 import { definitionsOutils } from "./labpilot.js";
+import type { OrigineApprouvee } from "./ollama-securite.js";
 import type {
   Message,
   MessageAssistant,
@@ -10,16 +11,16 @@ import type {
   ToolExecution,
 } from "./types.js";
 
-interface ReponseOllama {
-  message: MessageAssistant;
-}
-
 interface RequeteOllama {
   model: string;
   messages: Message[];
   tools: ToolDefinition[];
   stream: false;
   think: false;
+}
+
+export function validerConfigurationOllama(): OrigineApprouvee {
+  return autoriserOrigine(OLLAMA_URL, OLLAMA_ALLOWED_ENDPOINTS);
 }
 
 export class OllamaClient {
@@ -34,56 +35,14 @@ export class OllamaClient {
       think: false,
     };
 
-    const url = new URL("/api/chat", OLLAMA_URL);
-
-    const reponse = await new Promise<string>(
-      (resoudre, rejeter) => {
-        const requete = request(
-          url,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-          },
-          (reponseHttp) => {
-            let donnees = "";
-
-            reponseHttp.setEncoding("utf8");
-
-            reponseHttp.on("data", (morceau) => {
-              donnees += morceau;
-            });
-
-            reponseHttp.on("end", () => {
-              if (
-                reponseHttp.statusCode === undefined ||
-                reponseHttp.statusCode < 200 ||
-                reponseHttp.statusCode >= 300
-              ) {
-                rejeter(
-                  new Error(
-                    `Ollama a retourné le code HTTP ${reponseHttp.statusCode}.`,
-                  ),
-                );
-                return;
-              }
-
-              resoudre(donnees);
-            });
-          },
-        );
-
-        requete.on("error", rejeter);
-
-        requete.write(JSON.stringify(payload));
-        requete.end();
-      },
-    );
-
-    const resultat = JSON.parse(reponse) as ReponseOllama;
-
-    return resultat.message;
+    const origine = validerConfigurationOllama();
+    const plan = await preparerConnexion(origine);
+    const resultat = await echangerChat(origine, plan, payload);
+    if (typeof resultat !== "object" || resultat === null || !("message" in resultat) ||
+        typeof resultat.message !== "object" || resultat.message === null || Array.isArray(resultat.message)) {
+      throw new ErreurOllama("ollama_reponse_invalide");
+    }
+    return resultat.message as MessageAssistant;
   }
 }
 
