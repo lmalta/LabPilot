@@ -178,7 +178,7 @@ Le catalogue évolue au fil des intégrations. Il comprend notamment :
 - `rechercher_cve` : rechercher des CVE candidates dans la base publique NVD à partir d'un produit et d'une version. Les résultats sont indicatifs et ne confirment pas l'applicabilité d'une vulnérabilité ;
 - `audit_cve_proxmox` : inventorier les OS des VM QEMU en fonctionnement et rechercher des CVE candidates pour chaque machine dont l'OS et la version sont identifiés.
 
-Les outils Proxmox sont conçus pour fonctionner en lecture seule.
+Les deux outils de supervision Proxmox utilisent des requêtes GET. Le collecteur de paquets Debian intégré à l'audit Python lance une commande de consultation via le Guest Agent. Voir la [matrice des accès](#matrice-des-accès).
 
 ---
 
@@ -276,88 +276,102 @@ Le résultat conserve les champs `disponible`, `version`, `nombre_entites` et `e
 
 ### Proxmox
 
-Les variables attendues sont :
+Renseigner ces trois variables dans la configuration locale. Valeurs fictives :
 
 ```dotenv
-PROXMOX_URL=https://<NOM_DNS_OU_IP_PROXMOX>:8006
-PROXMOX_TOKEN_ID=<UTILISATEUR>@pve!<NOM_TOKEN>
-PROXMOX_TOKEN_SECRET=<SECRET_DU_TOKEN>
+PROXMOX_URL=https://proxmox.example:8006
+PROXMOX_TOKEN_ID=labpilot-exemple@pve!consultation
+PROXMOX_TOKEN_SECRET=<SECRET_FICTIF>
 ```
 
-Exemple de format d'identifiant de token :
+- `PROXMOX_URL` est l'URL de base HTTPS finale. Utiliser un hôte couvert par le certificat et le port réellement configuré (`8006` est le port habituel). LabPilot ajoute les routes `/api2/json/…`. Exclure les identifiants intégrés à l'URL, les paramètres de requête, le fragment, les espaces et les antislashs. Les redirections sont refusées.
+- `PROXMOX_TOKEN_ID` est l'identifiant complet, au format `utilisateur@realm!nom-du-token`.
+- `PROXMOX_TOKEN_SECRET` est le secret associé à ce token. L'identifiant et le secret doivent contenir uniquement des caractères ASCII imprimables, sans espace.
 
-```text
-labpilot@pve!labpilot-readonly
-```
-
-Cet exemple est un identifiant de démonstration, pas un secret.
-
-**Ne jamais mettre le véritable secret dans le README, dans `.env.example`, dans une commande enregistrée dans l'historique du shell ou dans Git.**
+LabPilot construit l'en-tête `Authorization: PVEAPIToken=<IDENTIFIANT_FICTIF>=<SECRET_FICTIF>`. Garder le vrai secret dans la configuration locale. Ne jamais le copier dans le README, dans `.env.example`, dans l'historique du shell ou dans Git. Le [fichier CA](#-certificat-tls-de-proxmox) est configuré séparément.
 
 ---
 
 ## 🖥️ Intégration Proxmox
 
-### Objectif
+Le terminal TypeScript expose `etat_proxmox` et `inventaire_os_proxmox`, deux outils sans paramètre également déclarés côté Python. `audit_cve_proxmox` est enregistré côté Python uniquement. Le collecteur de paquets Debian est un composant interne à cet audit.
 
-L'outil `etat_proxmox` interroge l'API REST de Proxmox VE en lecture seule.
+### État du cluster
 
-Il récupère les ressources du cluster, notamment :
+`etat_proxmox` effectue un `GET /api2/json/cluster/resources`. Le résultat porte sur les ressources visibles avec le token configuré. Il contient :
 
-- les nœuds ;
-- les machines virtuelles QEMU ;
-- les conteneurs LXC ;
-- les états des machines ;
-- les compteurs globaux par type et par état.
+- `disponible`, `nombre_noeuds` et `noeuds`. Chaque nœud contient `nom`, `etat`, `cpu_pourcent`, `memoire_utilisee_mo` et `memoire_totale_mo`.
+- `nombre_machines` et `machines`. Chaque machine contient les mêmes métriques CPU et mémoire, ainsi que `type` (`VM` pour QEMU ou `conteneur` pour LXC), `id` (VMID), `identifiant` (identifiant de ressource), `tags`, `nom`, `noeud` et `etat`.
+- `machines_par_type`, `machines_par_etat` et `machines_par_type_et_etat`. Utiliser ces agrégats pour les totaux. Pour chaque type présent, le compteur croisé inclut `running`, `stopped` et `unknown`, avec zéro si nécessaire.
 
-Le point d'accès utilisé est :
+Le CPU est exprimé en pourcentage arrondi à une décimale. Les champs mémoire suffixés `_mo` sont des valeurs entières en Mio, calculées en divisant les octets par `1024²`. Les métriques absentes valent `null`, comme un nom de machine indisponible. `running` indique une machine en cours d'exécution et `stopped` une machine arrêtée. Un état explicitement nul devient `unknown` et une clé d'état absente donne `inconnu`. Les états indéterminés restent distincts de `stopped`.
 
-```text
-GET /api2/json/cluster/resources
+Extrait fictif des compteurs d'une collecte réussie :
+
+```json
+{
+  "disponible": true,
+  "nombre_noeuds": 1,
+  "nombre_machines": 2,
+  "machines_par_type": {"VM": 2},
+  "machines_par_etat": {"running": 1, "unknown": 1},
+  "machines_par_type_et_etat": {"VM": {"running": 1, "stopped": 0, "unknown": 1}}
+}
 ```
-
-Le port HTTPS habituel de l'interface et de l'API Proxmox est `8006`.
-
-### Données et états
-
-Les types de machines sont distingués :
-
-- `VM` : machine virtuelle QEMU ;
-- `conteneur` : conteneur LXC.
-
-Les états possibles comprennent :
-
-- `running` : en cours d'exécution ;
-- `stopped` : arrêté ;
-- `unknown` : état non déterminable par les informations disponibles.
-
-Un nœud hors ligne peut empêcher la récupération de l'état actuel de ses machines. Dans ce cas, `unknown` ne doit pas être assimilé à `stopped`.
-
-Les compteurs `machines_par_type`, `machines_par_etat` et `machines_par_type_et_etat` doivent provenir des données calculées par l'outil. Le modèle ne doit pas inventer de noms ni reconstruire des compteurs contradictoires.
 
 ### Inventaire des systèmes d'exploitation des VM
 
-L'outil `inventaire_os_proxmox` complète `etat_proxmox` en collectant les informations du système d'exploitation des machines virtuelles QEMU en fonctionnement.
+`inventaire_os_proxmox` commence par `GET /api2/json/cluster/resources`, puis appelle successivement `GET /api2/json/nodes/{node}/qemu/{vmid}/agent/get-osinfo` pour les VM QEMU dont l'état est `running` et dont les identifiants sont valides. L'agent invité doit être activé et joignable. Les conteneurs LXC et les VM hors exécution sont exclus.
 
-Il utilise l'API Proxmox VE et le **QEMU Guest Agent** de chaque VM. Les informations collectées comprennent :
+Le résultat contient `disponible`, `nombre_vm_qemu_en_fonctionnement`, `nombre_os_identifies` et `machines`. Chaque machine contient `vmid`, `nom`, `noeud`, `nom_os`, `version_os`, `version_id_os`, `noyau` et `etat_collecte`. Les informations OS manquantes valent `null`.
 
-- le nom de la VM, son identifiant et son nœud Proxmox ;
-- le nom du système d'exploitation ;
-- sa version et son identifiant de version, lorsqu'ils sont disponibles ;
-- la version du noyau, lorsqu'elle est disponible ;
-- l'état de la collecte.
+| `etat_collecte` | Signification |
+| --- | --- |
+| `collecte_ok` | Un nom d'OS a été obtenu. La version ou le noyau peuvent manquer. |
+| `os_inconnu` | La réponse ne fournit aucun nom d'OS utilisable par l'outil. |
+| `identifiants_invalides` | Le nœud ou le VMID est invalide. L'outil passe à la VM suivante. |
+| `erreur_api` | Authentification, permissions, TLS ou redirection refusée pour cette VM. |
+| `agent_indisponible` | Échec de connexion, délai dépassé ou autre erreur HTTP de la requête à l'agent. |
+| `reponse_os_invalide` | Le JSON ou la structure de la réponse OS est invalide. |
 
-L'outil fonctionne en lecture seule. Si l'agent invité ne répond pas, si les informations sont invalides ou si l'OS ne peut pas être identifié, le résultat indique un état de collecte approprié.
+Une collecte complète identifie tous les OS attendus. Lors d'une collecte partielle, `disponible` reste à `true` et les VM en échec restent dans `machines`. Pour une erreur traitée sur la requête OS, `diagnostic_collecte` fournit un `code` et un `message` assaini. `os_inconnu` et `identifiants_invalides` sont renvoyés sans ce champ.
 
-Si la liste des ressources du cluster ne peut pas être chargée, l'outil retourne une erreur globale. Si une requête échoue pour une VM, l'inventaire continue pour les autres VM. La VM concernée conserve son champ `etat_collecte` et reçoit un `diagnostic_collecte` avec un code et un message assaini.
+Extrait fictif d'une collecte partielle, limité au résultat de la VM en échec :
 
-**Limites actuelles :**
+```json
+{
+  "vmid": 102,
+  "nom": "vm-exemple",
+  "noeud": "pve-exemple",
+  "nom_os": null,
+  "version_os": null,
+  "version_id_os": null,
+  "noyau": null,
+  "etat_collecte": "erreur_api",
+  "diagnostic_collecte": {
+    "code": "permissions",
+    "message": "Permissions Proxmox insuffisantes (HTTP 403)."
+  }
+}
+```
 
-- seules les VM QEMU en fonctionnement sont prises en compte ;
-- les conteneurs LXC ne sont pas couverts par cet outil ;
-- la collecte des informations OS ne constitue pas, à elle seule, une détection de vulnérabilités ;
-- un premier audit recherche des CVE candidates dans NVD pour les OS et versions identifiés ;
-- le contrat valide désormais la cohérence des preuves structurées associées aux statuts CVE ; la vérification complète de l'applicabilité à partir des CPE, des versions affectées et des avis des fournisseurs reste à développer.
+Si l'inventaire initial du cluster échoue, les deux outils renvoient une erreur globale dans l'enveloppe du pont, avec `success: false` et `error.type` / `error.message`. Pour un refus d'authentification, par exemple :
+
+```json
+{
+  "success": false,
+  "error": {
+    "type": "RuntimeError",
+    "message": "Authentification Proxmox refusée (HTTP 401)."
+  }
+}
+```
+
+### Délais et limites
+
+Le délai du transport est de 10 secondes **par appel HTTP**. L'inventaire OS interroge les VM successivement. Sa durée totale dépend donc du nombre de VM et du temps de réponse de chaque appel.
+
+Le collecteur Debian lance une commande fixe de consultation des paquets, `/usr/bin/dpkg-query`, via le Guest Agent. Après réception du PID, il démarre une fenêtre de suivi de 30 secondes par défaut et attend par défaut 0,5 seconde entre deux vérifications tant que le processus se poursuit et qu'il reste du temps. La requête de lancement précède cette fenêtre, et une requête de suivi déjà engagée peut la dépasser. La collecte vérifie le code de retour et rejette une sortie tronquée. L'identification d'un OS, à elle seule, ne détermine pas l'applicabilité d'une CVE.
 
 ### Configuration de l'accès
 
@@ -474,17 +488,22 @@ Avant d'utiliser le token, vérifier :
 - les permissions effectives de l'utilisateur et du token ;
 - l'absence de droits d'écriture inutiles.
 
-Le but est de permettre les requêtes de consultation nécessaires à LabPilot sans autoriser les modifications des machines, du stockage ou de la configuration du cluster.
+#### Matrice des accès
+
+Les noms ci-dessous correspondent aux contrôles des sources publiques de référence. Vérifier les contrôles de chaque route dans l'API de la version installée, puis les ACL effectives du compte et du token sur les ressources retenues. Une réponse de cluster réussie peut contenir un inventaire filtré par les ACL.
+
+| Opération LabPilot | Route sous `/api2/json` | Ressource et permission à vérifier |
+| --- | --- | --- |
+| Inventaire du cluster pour les deux outils | `GET /cluster/resources` | `VM.Audit` sur `/vms/{vmid}` pour les VM et conteneurs visibles. Vérifier `Sys.Audit` sur `/nodes/{node}` pour les détails des nœuds. |
+| Informations OS | `GET /nodes/{node}/qemu/{vmid}/agent/get-osinfo` | Accès informatif au Guest Agent sur `/vms/{vmid}`. Les sources de référence vérifient `VM.GuestAgent.Audit` ou `VM.GuestAgent.Unrestricted`. Privilégier le droit informatif. |
+| Lancement de l'inventaire Debian | `POST /nodes/{node}/qemu/{vmid}/agent/exec` | Exécution via le Guest Agent sur `/vms/{vmid}`. Les sources de référence vérifient `VM.GuestAgent.Unrestricted`. |
+| Suivi de l'inventaire Debian | `GET /nodes/{node}/qemu/{vmid}/agent/exec-status?pid={pid}` | Statut du processus invité sur la même VM. Les sources de référence vérifient également `VM.GuestAgent.Unrestricted`. |
+
+`PVEAuditor` est un point de départ pour la consultation si ses droits couvrent les ressources prévues. Le droit d'exécution du Guest Agent permet des opérations plus larges que la commande fixe utilisée par LabPilot. L'attribuer uniquement si le collecteur Debian est nécessaire, sur le périmètre de VM retenu. [Contrôles des ressources du cluster](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm) · [Contrôles du Guest Agent](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu/Agent.pm)
 
 ### 7. Stocker le secret localement
 
-Dans le fichier `.env` local :
-
-```dotenv
-PROXMOX_URL=https://<NOM_DNS_OU_IP_PROXMOX>:8006
-PROXMOX_TOKEN_ID=labpilot@pve!labpilot-readonly
-PROXMOX_TOKEN_SECRET=<SECRET_REEL_DU_TOKEN>
-```
+Renseigner les trois variables de la [configuration Proxmox](#proxmox) dans le fichier `.env` local.
 
 Le secret ne doit être partagé ni dans les messages de diagnostic ni dans les captures d'écran.
 
@@ -510,7 +529,7 @@ Le fichier attendu par l'outil est :
 certs/proxmox-root-ca.pem
 ```
 
-Le chemin est défini dans `labpilot/tools.py`.
+Le chemin est fixé par les appelants Python (`labpilot/tools.py` et `labpilot/proxmox_guest_agent.py`), à partir de la racine du dépôt. `PROXMOX_CA_FILE` est une constante interne. Aucune variable d'environnement ne permet de changer ce chemin.
 
 Le certificat CA doit être obtenu depuis une source fiable, correspondant à l'autorité qui a signé le certificat du serveur Proxmox.
 
@@ -520,13 +539,7 @@ Une connexion HTTPS ne doit pas être considérée comme sûre simplement parce 
 
 La vérification TLS permet de vérifier la chaîne de confiance du certificat du serveur et de détecter notamment un certificat non reconnu ou une interception.
 
-Le client Python crée son contexte TLS à partir du fichier CA :
-
-```python
-ssl.create_default_context(
-    cafile=PROXMOX_CA_FILE
-)
-```
+Le transport commun `labpilot/proxmox_http.py` crée son contexte TLS à partir du fichier CA.
 
 Le certificat du serveur doit également correspondre au nom utilisé dans `PROXMOX_URL`.
 
@@ -644,9 +657,9 @@ Exécuter les tests TypeScript :
 npm run test:ts
 ```
 
-La suite standard `npm test` inclut un test du contrat Python / TypeScript de Home Assistant, avec le transport HTTP et le client Ollama simulés. Après une erreur HTTP 503 de Home Assistant, il vérifie que le même processus Python exécute l'outil suivant et que les deux résultats arrivent dans l'ordre au client simulé.
+La suite standard `npm test` inclut les tests de contrat Python–TypeScript de Home Assistant et de Proxmox, avec transport HTTP et client Ollama simulés. Le scénario Proxmox vérifie les refus 401 et 403, une collecte OS partielle et la réussite d'un appel suivant dans le même processus Python. Les tests Python du transport couvrent aussi les délais, TLS, les redirections, les réponses invalides et l'assainissement des erreurs.
 
-La validation de la phase 3.1 totalise 289 tests réussis, dont 249 en Python et 40 en TypeScript. La compilation et la vérification des types ont réussi. Les scénarios Home Assistant ont été validés hors réseau, sans essai sur un équipement réel.
+La validation de référence du chantier 3.1 — Fiabilisation Proxmox — totalise **327 tests Python et 42 tests TypeScript réussis**. La compilation et la vérification des types ont réussi. Cette validation a été effectuée hors réseau.
 
 ### Vérifier les modifications Git
 
@@ -659,19 +672,9 @@ Ces commandes permettent de repérer les erreurs de formatage et de vérifier qu
 
 ### Validation Proxmox
 
-La validation doit confirmer :
+**Validation automatisée hors réseau.** Exécuter les suites Python et TypeScript ci-dessus avec des transports simulés. Vérifier les compteurs, les erreurs de configuration et de transport, la distinction entre panne globale et collecte individuelle, l'absence de données brutes dans les diagnostics et la poursuite des appels après erreur.
 
-- la résolution du nom du serveur ;
-- l'accessibilité HTTPS sur le port `8006` ;
-- la validité du certificat TLS ;
-- la présence des trois variables `PROXMOX_*` nécessaires ;
-- la présence du certificat CA ;
-- l'authentification du token ;
-- l'accès en lecture aux ressources attendues ;
-- le traitement des erreurs de connexion et de permission ;
-- la cohérence des compteurs retournés.
-
-Un test réalisé contre un cluster réel doit être complété par des tests unitaires avec des réponses simulées.
+**Validation sur installation, uniquement avec autorisation.** Confirmer la résolution de l'hôte et l'accès au port HTTPS configuré, la confiance dans le CA et la correspondance du certificat avec l'hôte. Vérifier la configuration locale sans afficher les valeurs sensibles, puis l'authentification, les ACL effectives et la liste des nœuds et machines visibles avec le token. Vérifier la disponibilité du Guest Agent sur les VM ciblées. Les résultats des tests simulés couvrent le comportement du code. La validation de l'installation porte sur l'accès réel et les droits effectifs.
 
 ---
 
@@ -687,53 +690,22 @@ Un test réalisé contre un cluster réel doit être complété par des tests un
 
 Les messages d'erreur sont assainis. Ils omettent le jeton, l'URL de redirection, les réponses brutes et les détails des exceptions. Le pont Python renvoie l'erreur sous forme de résultat d'outil. L'orchestrateur peut ensuite poursuivre les autres appels du même tour.
 
-### Variables Proxmox manquantes
-
-Vérifier que `.env` contient les trois variables :
-
-```text
-PROXMOX_URL
-PROXMOX_TOKEN_ID
-PROXMOX_TOKEN_SECRET
-```
-
-Ne pas afficher la valeur du secret pour vérifier sa présence.
-
-### Certificat CA manquant
-
-Vérifier le fichier :
-
-```bash
-test -f certs/proxmox-root-ca.pem
-```
-
-Si le fichier manque, le restaurer depuis une source fiable.
-
-### Erreur TLS
-
-Vérifier :
-
-- que le certificat CA correspond à celui utilisé par Proxmox ;
-- que le certificat serveur n'est pas expiré ;
-- que le nom DNS ou l'adresse IP de l'URL correspond au certificat ;
-- que l'horloge du système est correcte.
-
-Ne pas désactiver la validation TLS pour contourner l'erreur.
-
 ### Erreurs de consultation Proxmox
-
-Les requêtes Proxmox authentifiées utilisent HTTPS avec vérification du certificat et du nom d'hôte. Le délai est de 10 secondes par requête. Toute redirection est refusée avant l'envoi d'une autre requête.
 
 | Diagnostic | Vérification |
 | --- | --- |
-| HTTP 401 — authentification refusée | Vérifier l'identifiant complet du token, sa validité et sa configuration locale. |
-| HTTP 403 — permissions insuffisantes | Vérifier les droits effectifs du compte et du token, le rôle et le chemin de l'ACL. |
-| Délai dépassé ou connexion impossible | Vérifier la joignabilité du serveur et sa disponibilité. |
-| CA absent ou illisible, ou validation TLS en échec | Vérifier le fichier du CA, le certificat serveur, le nom d'hôte et l'horloge. |
-| Redirection HTTP refusée | Configurer directement l'URL HTTPS de l'API qui sert les requêtes. |
-| Réponse JSON ou structure invalide | Vérifier que l'URL dessert bien l'API Proxmox et que la réponse respecte le format attendu. |
+| Configuration absente ou invalide | Vérifier les trois [variables Proxmox](#proxmox), la base HTTPS finale et le format du token, sans afficher ses valeurs. |
+| CA introuvable | Vérifier la présence de `certs/proxmox-root-ca.pem`. Obtenir le CA depuis une source fiable. |
+| CA impossible à charger | Vérifier que le fichier est lisible et contient un CA au format PEM. |
+| Validation TLS en échec | Vérifier la chaîne de confiance, l'expiration du certificat, le nom DNS ou l'adresse IP et l'horloge. Maintenir la validation TLS. |
+| Connexion impossible ou délai dépassé | Vérifier la disponibilité du serveur et l'accessibilité de l'hôte et du port configurés. Le délai s'applique à chaque appel. |
+| HTTP 401 — authentification refusée | Vérifier la validité du token, son identifiant complet et sa configuration locale. |
+| HTTP 403 — permissions insuffisantes | Vérifier la route concernée, les ACL effectives et la séparation des privilèges du compte et du token. |
+| Redirection HTTP refusée | Renseigner directement la base HTTPS finale qui sert les requêtes de l'API. |
+| Autre erreur HTTP | Vérifier la disponibilité de l'API ou, si l'erreur ne concerne qu'une VM, la disponibilité de son agent invité. |
+| JSON invalide ou structure inattendue | Vérifier que la route répond avec le JSON attendu. Le transport vérifie la présence de `data` et les outils valident la structure qu'ils exploitent. |
 
-Les diagnostics excluent les identifiants du token, les corps de réponse et les en-têtes reçus. Le transport refuse les constantes JSON non conformes. Le pont rejette une ligne de réponse invalide avec un message fixe et reste disponible pour la requête suivante. La suite standard vérifie ces comportements hors réseau.
+Un échec global figure dans `error.message`. Pour une VM dont la requête échoue, consulter `etat_collecte` puis `diagnostic_collecte` dans `machines`. Ces diagnostics excluent les identifiants du token, les corps de réponse et les en-têtes reçus. Le pont rejette les lignes de réponse invalides avec un message fixe et reste disponible pour la requête suivante.
 
 ### Nœud hors ligne et état `unknown`
 
@@ -820,8 +792,8 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
 - [x] Déclarer l'outil Proxmox dans le catalogue TypeScript.
 - [x] Ajouter l'inventaire des systèmes d'exploitation des VM QEMU via le QEMU Guest Agent.
 - [x] Déclarer l'outil d'inventaire OS dans les catalogues Python et TypeScript.
-- [ ] Finaliser et valider la documentation Proxmox.
-- [ ] Ajouter des tests explicites pour les erreurs Proxmox : connexion, authentification, permissions et réponses invalides.
+- [x] Finaliser et valider la documentation Proxmox.
+- [x] Ajouter des tests explicites pour les erreurs Proxmox : connexion, authentification, permissions et réponses invalides.
 - [ ] Ajouter des outils réseau.
 - [ ] Ajouter des outils de stockage.
 - [ ] Ajouter des outils de supervision.
