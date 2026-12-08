@@ -6,7 +6,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource
 from .stockage_contrats import RegleChamp, RegleDiagnostic, RegleRelation, RegleSection
-from .stockage_linux_commun import _ANCRAGE, _INACTIF, _information
+from .stockage_linux_commun import BlocObserve, _ANCRAGE, _INACTIF, _information
 from .stockage_processus import _REPERTOIRES_SYSTEME, _VERROU_LSBLK, _executer_inventaire, _famille_disponible
 
 
@@ -256,7 +256,31 @@ def _ressource(identifiant, blocs, parents, non_resolus, relations_incertaines):
 
 
 def _inventaire_blocs():
+    sections, diagnostics, _ = _observer_blocs()
+    return sections, diagnostics
+
+
+def _observations_internes(occurrences, blocs, parents, non_resolus, incertains, inventaire_incertain):
+    dependants = defaultdict(set)
+    for enfant, adossements in parents.items():
+        genre = blocs[enfant]["genre_bloc"]
+        for parent in adossements:
+            dependants[parent].add(genre)
+    return tuple(
+        BlocObserve(
+            identifiant, bloc["kname"], bloc["genre_bloc"],
+            inventaire_incertain or identifiant in incertains or bool(non_resolus[identifiant])
+            or None in dependants[identifiant]
+            or any(champs["kname"] is None or champs["genre_bloc"] is None for champs, *_ in occurrences[identifiant]),
+            bool(parents[identifiant]), frozenset(dependants[identifiant] - {None}),
+        )
+        for identifiant, bloc in sorted(blocs.items())
+    )
+
+
+def _observer_blocs(*, inclure_observations=False):
     lignes, diagnostic = _collecter_lsblk()
+    observations = ()
     codes = {diagnostic} if diagnostic else set()
     diagnostics_ressources = []
     ressources, nombre = None, 0
@@ -272,6 +296,11 @@ def _inventaire_blocs():
             codes.add("topologie_bloc_incoherente")
         if diagnostic or arbre_invalide:
             incertains.update(blocs)
+        if inclure_observations:
+            observations = _observations_internes(
+                occurrences, blocs, parents, non_resolus, incertains,
+                bool(diagnostic or nombre or arbre_invalide or incoherente),
+            )
         ressources = []
         for identifiant, bloc in blocs.items():
             incertain = identifiant in incertains
@@ -296,4 +325,4 @@ def _inventaire_blocs():
         diagnostics.append({"section": "blocs", "code": "lignes_rejetees", "nombre": nombre})
     return {"blocs": {
         "etat": etat, "ressources": ressources, "nombre_rejets": nombre, "couverture": couverture,
-    }}, diagnostics
+    }}, diagnostics, observations

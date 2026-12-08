@@ -25,6 +25,7 @@ _VERROU_FINDMNT = Lock()
 _VERROU_MESURES = Lock()
 _VERROU_LVM = Lock()
 _VERROU_ZFS = Lock()
+_VERROU_SMART = Lock()
 _PROCESSUS_RESIDUELS = {}
 
 
@@ -75,7 +76,7 @@ def _nettoyer_processus(processus, termine):
         return processus
     return None
 
-def _executer_processus(famille, executables, arguments, echeance, plafond=_PLAFOND):
+def _executer_processus(famille, executables, arguments, echeance, plafond=_PLAFOND, *, au_lancement=None):
     processus = None
     termine = False
     retour = stdout = stderr = None
@@ -99,6 +100,8 @@ def _executer_processus(famille, executables, arguments, echeance, plafond=_PLAF
         else:
             return None, None, None, "outil_absent"
 
+        if au_lancement is not None:
+            au_lancement()
         stdout, stderr, code = _lire_flux(processus, echeance, plafond)
         if code is None:
             retour = processus.wait(timeout=max(0, echeance - time.monotonic()))

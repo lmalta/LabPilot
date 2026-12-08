@@ -1,11 +1,26 @@
 """Identités et informations qualifiées communes au stockage Linux."""
 
+from dataclasses import dataclass
+
 from .stockage_contrats import RegleChamp, RegleDiagnostic
 
 
 _ANCRAGE = {"source": "linux_local", "equipement": "hote_labpilot"}
 
 _INACTIF = RegleChamp(False, frozenset({"non_demande"}))
+
+
+@dataclass(frozen=True)
+class BlocObserve:
+    """Indices internes issus du même inventaire lsblk."""
+
+    maj_min: str
+    kname: str | None
+    type_natif: str | None
+    topologie_incertaine: bool
+    adosse: bool
+    types_dependants: frozenset[str]
+
 
 def _information(valeur, provenance):
     if valeur is None:

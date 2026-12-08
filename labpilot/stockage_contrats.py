@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
+from . import stockage_smart_contrats as contrat_smart
+
 
 StatutCollecte = Literal["complete", "partielle", "indisponible"]
 EtatInformation = Literal["connu", "inconnu", "indisponible", "non_applicable", "non_demande"]
@@ -131,6 +133,7 @@ class ProfilRessource:
     faits_booleens: frozenset[str] = frozenset()
     metriques: Mapping[str, RegleChamp] = field(default_factory=dict)
     attributs: Mapping[str, RegleChamp] = field(default_factory=dict)
+    smart: contrat_smart.ProfilSmart | None = None
 
     def __post_init__(self):
         _figer_collections(self, "champs", "etats_natifs", "relations", "taux", "faits_booleens", "metriques", "attributs")
@@ -166,9 +169,13 @@ class ProfilCollecte:
 
     def __post_init__(self):
         _figer_collections(self, "sections", "types", "methodes", "portees", "diagnostics", "cibles_externes")
+        _exiger(all(type_.smart is None or (nom == "bloc" and type(type_.smart) is contrat_smart.ProfilSmart)
+                    for nom, type_ in self.types.items()), "Profil SMART réservé aux blocs.")
 
 
+_OBSERVATION_SMART = FormatIdentifiant(r"smart-[1-9][0-9]{0,15}", 7, 22)
 _DIAGNOSTICS = {
+    **{f"smart_{motif}": RegleDiagnostic("limitation", True) for motif in contrat_smart._MOTIFS},
     "lignes_rejetees": RegleDiagnostic("limitation", True),
     "couverture_limitee": RegleDiagnostic("limitation", True),
     "couverture_non_etablie": RegleDiagnostic("limitation", True),
@@ -479,9 +486,23 @@ def _regles_champs(type_):
             yield f"{groupe}.{nom}", regle
 
 
-def _ressource(donnee, profil, perimetre, section, champs_demandes):
+def _provenance_smart(donnee, methode, profil, perimetre, section, identite):
+    resultat = _provenance(
+        donnee, profil, perimetre, {methode} & profil.methodes & section.methodes,
+        portees={contrat_smart._PORTEE} & profil.portees, facultatifs={"observation"},
+    )
+    mesure = resultat["perimetre_mesure"]
+    _exiger(mesure["ressource"] == identite and mesure["nature"] == "physique",
+            "Périmètre de mesure SMART incohérent.")
+    resultat["observation"] = _identifiant(donnee.get("observation"), _OBSERVATION_SMART)
+    _identifiant(resultat["observation"], profil.observation)
+    return resultat
+
+
+def _ressource(donnee, profil, perimetre, section, champs_demandes, smart_demande):
     requis = {"identite", "capacites", "occupation", *_CHAMPS}
-    _objet(donnee, requis, {"faits", "metriques", "attributs"})
+    facultatifs = {"faits", "smart"} if smart_demande else {"faits"}
+    _objet(donnee, requis, facultatifs | {"metriques", "attributs"})
     identite = _identite(donnee["identite"], profil)
     _exiger(
         identite["source"] == profil.source and identite["equipement"] == perimetre["equipement"]
@@ -490,7 +511,8 @@ def _ressource(donnee, profil, perimetre, section, champs_demandes):
     )
     type_ = profil.types[identite["type_ressource"]]
     extensions = {groupe for groupe in ("metriques", "attributs") if getattr(type_, groupe)}
-    _objet(donnee, requis | extensions, {"faits"})
+    _exiger("smart" not in donnee or type_.smart is not None, "SMART hors du profil de la ressource.")
+    _objet(donnee, requis | extensions, facultatifs)
     faits = _faits(donnee.get("faits", {}), type_.faits_booleens)
     capacites = set(type_.champs) & _CAPACITES
     _objet(donnee["capacites"], capacites)
@@ -521,6 +543,11 @@ def _ressource(donnee, profil, perimetre, section, champs_demandes):
             )
     if "metriques" in resultat:
         _valider_inodes(resultat["metriques"])
+    if "smart" in donnee:
+        resultat["smart"] = contrat_smart.projeter_smart(
+            donnee["smart"], type_.smart, ETATS_INFORMATION,
+            lambda provenance, methode: _provenance_smart(provenance, methode, profil, perimetre, section, identite),
+        )
     return resultat
 
 
@@ -602,7 +629,7 @@ def _calculer_taux(nom, info, ressource, ressources, regles):
     return resultat, None
 
 
-def _section(donnee, demandee, profil, perimetre, regle, champs_demandes):
+def _section(donnee, demandee, profil, perimetre, regle, champs_demandes, smart_demande):
     _objet(donnee, {"etat", "ressources", "nombre_rejets", "couverture"}, {"faits"})
     faits = _faits(donnee.get("faits", {}), regle.faits_booleens)
     etat = _choix(donnee["etat"], ETATS_INFORMATION)
@@ -619,7 +646,7 @@ def _section(donnee, demandee, profil, perimetre, regle, champs_demandes):
         if perimetre["visibilite_demandee"] == "cible" and perimetre["visibilite"] == "visible_par_compte":
             _exiger(couverture == "limitee", "Couverture de stockage incompatible avec la visibilité.")
     if etat == "connu":
-        ressources = [_ressource(r, profil, perimetre, regle, champs_demandes) for r in _liste(ressources)]
+        ressources = [_ressource(r, profil, perimetre, regle, champs_demandes, smart_demande) for r in _liste(ressources)]
         if nombre and not ressources:
             etat, ressources = "indisponible", None
         elif not ressources:
@@ -687,13 +714,14 @@ def _diagnostics(donnees, profil, sections, ressources, derives):
 
 def construire_resultat_stockage(
     profil: ProfilCollecte, perimetre: dict, demande: Mapping[str, frozenset[str]],
-    sections: dict, diagnostics: list,
+    sections: dict, diagnostics: list, *, couverture_smart: dict | None = None,
 ) -> dict:
     """Construit un résultat JSON à partir d'un profil statique et d'une collecte normalisée.
 
     La demande associe les sections demandées aux champs facultatifs sélectionnés.
     Les extensions utilisent les noms qualifiés dans la demande et les diagnostics.
     Les ratios rapportés entrent sous forme de décimaux textuels sans unité ajoutée.
+    La présence de couverture_smart active la projection SMART pour cet appel.
     Les calculateurs reçoivent une provenance et des références, avec une valeur
     d'entrée nulle. Le constructeur résout ces références avant la projection JSON.
     """
@@ -708,6 +736,11 @@ def construire_resultat_stockage(
     _exiger(isinstance(demande, Mapping) and demande, "Aucune section de stockage demandée.")
     _exiger(demande.keys() <= profil.sections.keys(), "Section de stockage hors du profil.")
     _objet(sections, profil.sections)
+    smart_demande = couverture_smart is not None
+    if smart_demande:
+        _exiger("blocs" in demande and "bloc" in profil.sections["blocs"].types
+                and "bloc" in profil.types and profil.types["bloc"].smart is not None,
+                "Couverture SMART hors du profil de collecte.")
     sections_projetees = {}
     ressources = {}
     derives = []
@@ -719,7 +752,9 @@ def construire_resultat_stockage(
         }
         _exiger(type(champs_demandes) is frozenset and champs_demandes <= champs_facultatifs,
                 "Champ demandé hors du profil de stockage.")
-        section = _section(sections[nom], nom in demande, profil, perimetre, regle, champs_demandes)
+        section = _section(
+            sections[nom], nom in demande, profil, perimetre, regle, champs_demandes, smart_demande and nom == "blocs",
+        )
         sections_projetees[nom] = section
         if section["couverture"] == "inconnue":
             code = "couverture_non_etablie" if regle.couverture_attendue else "couverture_non_exigee"
@@ -733,6 +768,20 @@ def construire_resultat_stockage(
 
     par_identite = {cle: ressource for cle, (_, ressource) in ressources.items()}
     information_incomplete = False
+    if smart_demande:
+        blocs = sections_projetees["blocs"]
+        blocs_inventories = sum(bloc["identite"]["type_ressource"] == "bloc" for bloc in blocs["ressources"] or [])
+        observations = sum(
+            contrat_smart.observation_exploitable(bloc["smart"])
+            for bloc in blocs["ressources"] or [] if "smart" in bloc
+        )
+        inventaire_complet = blocs["etat"] == "connu" and blocs["couverture"] == "complete"
+        couverture_smart = contrat_smart.projeter_couverture_smart(
+            couverture_smart, inventaire_complet, observations, blocs_inventories,
+        )
+        information_incomplete = couverture_smart["couverture"] != "complete"
+        if blocs["etat"] not in _EXCLUS:
+            derives.extend({"section": "blocs", "code": f"smart_{motif}"} for motif in couverture_smart["motifs"])
     for nom, ressource in ressources.values():
         identite = ressource["identite"]
         type_ = profil.types[identite["type_ressource"]]
@@ -783,4 +832,5 @@ def construire_resultat_stockage(
     return {
         "statut": statut, "perimetre": perimetre,
         "sections": sections_projetees, "diagnostics": diagnostics_projetes,
+        **({"couverture_smart": couverture_smart} if smart_demande else {}),
     }

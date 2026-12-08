@@ -1026,3 +1026,18 @@ def test_completude_reservee_aux_relations(profil, champ):
     info["completude"] = "partielle"
     with pytest.raises(ValueError, match="Structure de stockage invalide"):
         collecte(profil, [brut])
+
+
+def test_profil_historique_refuse_le_groupe_smart(profil):
+    brut = volume()
+    brut["smart"] = {}
+    with pytest.raises(ValueError, match="Structure de stockage invalide"):
+        collecte(profil, [brut])
+
+
+def test_profil_smart_refuse_sur_un_volume_logique(profil):
+    from labpilot.stockage_smart_contrats import ProfilSmart
+
+    type_ = replace(profil.types["volume"], smart=ProfilSmart({"ata"}))
+    with pytest.raises(ValueError, match="Profil SMART réservé aux blocs"):
+        replace(profil, types={"volume": type_})
