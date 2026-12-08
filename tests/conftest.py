@@ -1,5 +1,6 @@
 """Fixtures de simulation utilisées par les suites du stockage Linux."""
 
+import json
 import os
 import subprocess
 from collections import defaultdict
@@ -8,7 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from labpilot import stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus
+from labpilot import (
+    stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus,
+    stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie,
+)
 
 
 @pytest.fixture
@@ -147,6 +151,52 @@ def simuler_processus_stockage(monkeypatch):
     return partial(_simuler_processus, monkeypatch)
 
 
+_ZFS_VIDE = (
+    {},
+    {},
+    {"stdout": json.dumps({"output_version": {"command": "zpool status", "vers_major": 0, "vers_minor": 1},
+                           "pools": {}}).encode()},
+)
+
+
+@pytest.fixture
+def simuler_rapports_zfs(monkeypatch, interdire_commandes_stockage):
+    """Associe chaque lancement à ses propres flux et vérifie la commande attendue."""
+    def simuler(rapports=_ZFS_VIDE, *, collecteurs=(stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie)):
+        sequence = iter(zip(collecteurs, rapports, strict=True))
+        appels = []
+        processus = []
+
+        def executer(*args, **kwargs):
+            collecteur, rapport = next(sequence, (None, None))
+            assert collecteur is not None, "Lancement inattendu après les commandes simulées."
+            assert args == ((collecteur._EXECUTABLES[0], *collecteur._ARGUMENTS),)
+            assert kwargs["shell"] is False
+            appels.append(args[0])
+            if isinstance(rapport, str):
+                raise OSError(rapport)
+            if isinstance(rapport, BaseException):
+                raise rapport
+            enfant, _, _ = _simuler_processus(monkeypatch, **{"stdout": b"", **rapport})
+            processus.append(enfant)
+            lancer_simulation = stockage_processus.subprocess.Popen
+            monkeypatch.setattr(stockage_processus.subprocess, "Popen", executer)
+            return lancer_simulation(*args, **kwargs)
+
+        monkeypatch.setattr(stockage_processus.subprocess, "Popen", executer)
+        return appels, processus
+
+    return simuler
+
+
+@pytest.fixture
+def zfs_vide(simuler_rapports_zfs):
+    def simuler():
+        simuler_rapports_zfs()
+
+    return simuler
+
+
 @pytest.fixture
 def donnees_stockage():
     return SimpleNamespace(bloc=bloc, ressources=ressources, liens=liens, codes=codes, index_section=index_section)
@@ -162,5 +212,9 @@ def _simuler_montages(donnees_stockage, monkeypatch, lignes, *, sonde=None, diag
 
 
 @pytest.fixture
-def simuler_montages_stockage(donnees_stockage, monkeypatch):
-    return partial(_simuler_montages, donnees_stockage, monkeypatch)
+def simuler_montages_stockage(donnees_stockage, monkeypatch, zfs_vide):
+    def simuler(*args, **kwargs):
+        zfs_vide()
+        return _simuler_montages(donnees_stockage, monkeypatch, *args, **kwargs)
+
+    return simuler

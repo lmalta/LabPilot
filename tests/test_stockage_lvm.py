@@ -8,6 +8,17 @@ from labpilot import stockage_blocs, stockage_local, stockage_lvm, stockage_mont
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
 
 
+@pytest.fixture(autouse=True)
+def _simuler_zfs_pour_lvm(monkeypatch, zfs_vide):
+    collecter = stockage_local.etat_stockage_local
+
+    def inventaire():
+        zfs_vide()
+        return collecter()
+
+    monkeypatch.setattr(stockage_local, "etat_stockage_local", inventaire)
+
+
 def uuid_lvm(numero):
     return f"A{numero:05d}-bcDE-Fghi-JKLm-nOpQ-rSTu-V01234"
 

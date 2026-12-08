@@ -320,3 +320,17 @@ def test_un_verrou_zfs_occupe_refuse_un_second_lancement():
     with stockage_processus._VERROU_ZFS:
         resultat = inventaire()
     assert "collecte_zfs_en_cours" in codes(resultat) and pools(resultat) is None
+
+
+@pytest.mark.parametrize("ligne,indices", [
+    (b"tank", {("tank", None)}),
+    (b"a" * 239, {("a" * 239, None)}),
+    (b"a" * 240, set()),
+    (b"mirror", set()),
+    (b"tank\xff", set()),
+])
+def test_ligne_pool_a_un_seul_champ(ligne, indices):
+    lignes, rejets, contradictoires, (acceptes, rejetes) = stockage_zfs._indexer_pools(ligne)
+    assert lignes == {} and acceptes == set()
+    assert rejets == 1 and not contradictoires
+    assert rejetes == indices

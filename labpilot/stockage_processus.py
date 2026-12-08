@@ -116,6 +116,21 @@ def _executer_processus(famille, executables, arguments, echeance, plafond=_PLAF
                 del _PROCESSUS_RESIDUELS[famille]
     return stdout, stderr, retour, code
 
+
+def _collecter_zfs(collecter_sous_verrou):
+    if not _VERROU_ZFS.acquire(blocking=False):
+        return None, "collecte_zfs_en_cours"
+    try:
+        return collecter_sous_verrou()
+    finally:
+        _VERROU_ZFS.release()
+
+
+def _executer_zfs_sous_verrou(executables, arguments):
+    if not _famille_disponible("zfs"):
+        return None, None, None, "processus_zfs_residuel"
+    return _executer_processus("zfs", executables, arguments, time.monotonic() + _DELAI)
+
 def _executer_inventaire(famille, executables, arguments, prefixe, cle_resultat, avertissement):
     stdout, stderr, retour, code = _executer_processus(famille, executables, arguments, time.monotonic() + _DELAI)
     if code:

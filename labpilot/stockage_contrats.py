@@ -58,6 +58,14 @@ class FormatIdentifiant:
     motif: str
     minimum: int
     maximum: int
+    valide: Callable[[str], bool] | None = None
+
+    def accepte(self, valeur: object) -> bool:
+        return (
+            type(valeur) is str and self.minimum <= len(valeur) <= self.maximum
+            and valeur.isprintable() and re.fullmatch(self.motif, valeur) is not None
+            and (self.valide is None or self.valide(valeur))
+        )
 
 
 @dataclass(frozen=True)
@@ -92,8 +100,11 @@ class RegleRelation:
     # (source, équipement, état, méthode) -> preuves de confirmation admises.
     provenances_externes: Mapping[tuple[str, str, str, str], frozenset[str]] = field(default_factory=dict)
 
+    # (source, type cible éventuel) -> validateur de la référence non résolue.
+    references_natives: Mapping[tuple[str, str | None], FormatIdentifiant] = field(default_factory=dict)
+
     def __post_init__(self):
-        _figer_collections(self, "methodes", "preuves_confirmation", "provenances_externes")
+        _figer_collections(self, "methodes", "preuves_confirmation", "provenances_externes", "references_natives")
 
 
 @dataclass(frozen=True)
@@ -191,11 +202,7 @@ def _code(valeur):
 
 
 def _identifiant(valeur, format_identifiant):
-    _exiger(
-        type(valeur) is str and format_identifiant.minimum <= len(valeur) <= format_identifiant.maximum
-        and valeur.isprintable() and re.fullmatch(format_identifiant.motif, valeur),
-        "Identifiant de stockage invalide.",
-    )
+    _exiger(format_identifiant.accepte(valeur), "Identifiant de stockage invalide.")
     return valeur
 
 
@@ -293,18 +300,29 @@ def _relations(donnees, profil, type_, perimetre, section):
         provenance = _provenance_relation(donnee["provenance"], etat, regle, profil, perimetre, section)
         if etat == "non_resolue":
             cible_brute = _objet(donnee["cible"], {"reference_native"}, _IDENTITE[:-1])
-            cible = {"reference_native": _identifiant(cible_brute["reference_native"], profil.reference_native)}
             source = _code(cible_brute.get("source", profil.source))
             equipement, types = _formats(profil, source)
+            type_cible = cible_brute.get("type_ressource")
+            if "type_ressource" in cible_brute:
+                _choix(type_cible, types)
+            reference = cible_brute["reference_native"]
+            format_reference = profil.reference_native
+            if regle.references_natives:
+                cle_format = (source, type_cible)
+                _exiger(cle_format in regle.references_natives, "Type de référence de stockage invalide.")
+                format_reference = regle.references_natives[cle_format]
+            cible = {"reference_native": _identifiant(reference, format_reference)}
             if "source" in cible_brute:
                 cible["source"] = source
             if "equipement" in cible_brute:
                 cible["equipement"] = _identifiant(cible_brute["equipement"], equipement)
             if "type_ressource" in cible_brute:
-                cible["type_ressource"] = _choix(cible_brute["type_ressource"], types)
+                cible["type_ressource"] = type_cible
             cle = (nom, "partielle", tuple(cible.get(champ, "") for champ in _IDENTITE[:-1]), cible["reference_native"])
         else:
             cible = _identite(donnee["cible"], profil)
+            _exiger(not regle.references_natives or (cible["source"], cible["type_ressource"]) in regle.references_natives,
+                    "Type de référence de stockage invalide.")
             cle = (nom, "complete", _cle_identite(cible))
         _exiger(cle not in liens, "Relation de stockage dupliquée ou contradictoire.")
         liens[cle] = {"type": nom, "cible": cible, "etat": etat, "provenance": provenance}
@@ -373,13 +391,18 @@ def _valeur_attribut(nom, valeur, identite, faits):
 
 
 def _information(donnee, nom, regle, demandee, profil, type_, perimetre, section, identite, faits):
-    _objet(donnee, {"etat", "valeur"}, {"provenance"})
+    facultatifs = {"provenance", "completude"} if nom == "relations" else {"provenance"}
+    _objet(donnee, {"etat", "valeur"}, facultatifs)
     etat = _choix(donnee["etat"], ETATS_INFORMATION & regle.etats)
     _exiger((etat == "non_demande") == (not demandee), "État incompatible avec la demande de stockage.")
     if demandee:
         _valider_applicabilite(etat, regle.non_applicable, identite, faits)
     info = {"etat": etat, "valeur": None}
     valeur = donnee["valeur"]
+    if "completude" in donnee:
+        _exiger(etat == "connu" and type(valeur) is list and bool(valeur),
+                "Une collection de relations partielle exige des relations connues.")
+        info["completude"] = _choix(donnee["completude"], {"partielle"})
     if etat != "connu":
         _exiger(valeur is None and (etat not in _EXCLUS or "provenance" not in donnee))
     else:
@@ -709,7 +732,7 @@ def construire_resultat_stockage(
             ressources[cle] = (nom, ressource)
 
     par_identite = {cle: ressource for cle, (_, ressource) in ressources.items()}
-    champ_manquant = False
+    information_incomplete = False
     for nom, ressource in ressources.values():
         identite = ressource["identite"]
         type_ = profil.types[identite["type_ressource"]]
@@ -732,8 +755,10 @@ def construire_resultat_stockage(
                 for relation in info["valeur"] or []
             ):
                 derives.append({**cible, "code": "relation_non_resolue"})
-            if regles[champ].attendu and info["etat"] in {"inconnu", "indisponible"}:
-                champ_manquant = True
+            if info.get("completude") == "partielle" or (
+                regles[champ].attendu and info["etat"] in {"inconnu", "indisponible"}
+            ):
+                information_incomplete = True
 
     codes_collecte = (profil.diagnostics.keys() - _DIAGNOSTICS.keys()) | {
         "lignes_rejetees", "couverture_limitee",
@@ -748,7 +773,7 @@ def construire_resultat_stockage(
     if etats:
         if "connu" not in etats:
             statut = "indisponible"
-        elif degrade or champ_manquant or any(etat != "connu" for etat in etats):
+        elif degrade or information_incomplete or any(etat != "connu" for etat in etats):
             statut = "partielle"
 
     for ressource in par_identite.values():

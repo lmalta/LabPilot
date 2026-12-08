@@ -1,7 +1,6 @@
 """Inventaire des pools ZFS importés visibles par le processus LabPilot."""
 
 import re
-import time
 from collections import Counter, defaultdict
 
 from . import stockage_processus
@@ -11,6 +10,7 @@ from .stockage_contrats import (
     ProfilRessource,
     RegleChamp,
     RegleDiagnostic,
+    RegleRelation,
     RegleSection,
     RegleTaux,
 )
@@ -39,9 +39,48 @@ _DISPONIBILITE = {
 _SIGNATURE_MESURE = (_METHODE, _PORTEE, "logique")
 _ATTENDU = RegleChamp(True, frozenset({"connu", "inconnu"}), _METHODES, _PORTEES)
 _FACULTATIF = RegleChamp(False, frozenset({"connu", "inconnu", "non_demande"}), _METHODES, _PORTEES)
+# Les restrictions supplémentaires de création ne s'appliquent pas aux pools existants.
+_NOMS_RESERVES = frozenset({"mirror", "raidz", "draid"})
+
+
+_LIEN_POOL = "pool_zfs"
+
+
+_NOM_POOL = FormatIdentifiant(
+    r"[A-Za-z][A-Za-z0-9_.: -]{0,238}", 1, 239, lambda nom: nom not in _NOMS_RESERVES,
+)
+
+
+def _nom_pool_valide(nom):
+    return _NOM_POOL.accepte(nom)
+
+
+def _entier_decimal(texte, chiffres, maximum):
+    if not 1 <= len(texte) <= chiffres or not texte.isascii() or not texte.isdecimal():
+        return None
+    entier = int(texte)
+    return entier if entier <= maximum else None
+
+
+def _guid_canonique_valide(guid):
+    entier = _entier_decimal(guid, 20, 2**64 - 1)
+    return entier is not None and guid == str(entier)
+
+
+_GUID = FormatIdentifiant(r"0|[1-9][0-9]{0,19}", 1, 20, _guid_canonique_valide)
+
+
+def _relation_pool(methodes, format_reference):
+    return RegleRelation(
+        {"declaree": methodes, "non_resolue": methodes},
+        exige_resolution=True,
+        references_natives={(_ANCRAGE["source"], "zfs_pool"): format_reference},
+    )
+
+
 _SECTIONS = {_SECTION: RegleSection({"zfs_pool"}, _METHODES)}
 _RESSOURCES = {"zfs_pool": ProfilRessource(
-    FormatIdentifiant(r"0|[1-9][0-9]{0,19}", 1, 20),
+    _GUID,
     {
         **dict.fromkeys(_CAPACITES, _ATTENDU),
         **dict.fromkeys(("sante", "disponibilite", "etat_natif", "utilisation_reelle"), _FACULTATIF),
@@ -61,23 +100,13 @@ _DIAGNOSTICS = {
         "nom_pool_non_representable", "mesures_zfs_invalides", "capacites_zfs_incoherentes", "etat_zfs_inconnu",
     )},
 }
-_NOM_POOL = re.compile(r"[A-Za-z][A-Za-z0-9_.: -]{0,238}")
-# Les restrictions supplémentaires de création ne s'appliquent pas aux pools existants.
-_NOMS_RESERVES = frozenset({"mirror", "raidz", "draid"})
-
 
 def _collecter_pools_zfs():
-    """Exécute le rapport fixe en préservant la supervision commune de la famille ZFS."""
-    if not stockage_processus._VERROU_ZFS.acquire(blocking=False):
-        return None, "collecte_zfs_en_cours"
-    try:
-        if not stockage_processus._famille_disponible("zfs"):
-            return None, "processus_zfs_residuel"
-        stdout, stderr, retour, code = stockage_processus._executer_processus(
-            "zfs", _EXECUTABLES, _ARGUMENTS, time.monotonic() + stockage_processus._DELAI,
-        )
-    finally:
-        stockage_processus._VERROU_ZFS.release()
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+
+
+def _collecter_sous_verrou():
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
     if code:
         return None, code
     permission = bool(re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I))
@@ -95,11 +124,11 @@ def _collecter_pools_zfs():
     return stdout, diagnostic
 
 
-def _entier_decimal(texte, chiffres, maximum):
-    if not 1 <= len(texte) <= chiffres or not texte.isascii() or not texte.isdecimal():
-        return None
-    entier = int(texte)
-    return entier if entier <= maximum else None
+def _decoder_champ_natif(champ):
+    try:
+        return champ.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 def _indexer_pools(stdout):
@@ -107,26 +136,25 @@ def _indexer_pools(stdout):
     guids_par_nom = defaultdict(set)
     occurrences = Counter()
     contradictoires = set()
+    identites_rejetees = set()
     rejets = 0
     for ligne in stdout.removesuffix(b"\n").split(b"\n") if stdout else ():
-        try:
-            colonnes = ligne.decode("utf-8").split("\t")
-        except UnicodeDecodeError:
-            rejets += 1
-            continue
-        if len(colonnes) != 6:
-            rejets += 1
-            continue
-        nom, texte_guid, *_ = colonnes
+        champs = ligne.split(b"\t", 2)
+        nom = _decoder_champ_natif(champs[0])
+        nom = nom if _nom_pool_valide(nom) else None
+        texte_guid = _decoder_champ_natif(champs[1]) if len(champs) >= 2 else ""
         entier_guid = _entier_decimal(texte_guid, 20, 2**64 - 1)
-        if entier_guid is None or not _NOM_POOL.fullmatch(nom) or nom in _NOMS_RESERVES:
+        guid = str(entier_guid) if entier_guid is not None else None
+        mesures = _decoder_champ_natif(champs[2]).split("\t") if len(champs) == 3 else []
+        if len(mesures) != 4 or nom is None or guid is None:
             rejets += 1
+            if nom is not None or guid is not None:
+                identites_rejetees.add((nom, guid))
             continue
-        guid = str(entier_guid)
         occurrences[guid] += 1
         guids_par_nom[nom].add(guid)
         # La comparaison passe par le GUID canonique et les colonnes d'origine.
-        donnees = colonnes[:1] + colonnes[2:]
+        donnees = [nom, *mesures]
         if guid in lignes_par_guid and lignes_par_guid[guid] != donnees:
             contradictoires.add(guid)
         lignes_par_guid[guid] = donnees
@@ -136,7 +164,11 @@ def _indexer_pools(stdout):
     for guid in contradictoires:
         del lignes_par_guid[guid]
         rejets += occurrences[guid]
-    return lignes_par_guid, rejets, bool(contradictoires)
+    identites_rejetees.update(
+        (nom, guid) for nom, guids in guids_par_nom.items() for guid in guids if guid in contradictoires
+    )
+    identites_pools = {(colonnes[0], guid) for guid, colonnes in lignes_par_guid.items()}
+    return lignes_par_guid, rejets, bool(contradictoires), (identites_pools, identites_rejetees)
 
 
 def _ressource_pool(guid, colonnes):
@@ -183,13 +215,16 @@ def _ressource_pool(guid, colonnes):
 
 
 def _inventaire_pools_zfs():
-    """Retourne les sections et diagnostics avant la validation du contrat commun."""
-    stdout, code = _collecter_pools_zfs()
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_pools_zfs())
+    return sections, diagnostics
+
+
+def _projeter_rapport(stdout, code):
     diagnostics = [{"section": _SECTION, "code": code}] if code else []
     if stdout is None:
         return {_SECTION: {"etat": "indisponible", "ressources": None,
-                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics
-    lignes, rejets, contradictoires = _indexer_pools(stdout)
+                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics, (set(), set())
+    lignes, rejets, contradictoires, index = _indexer_pools(stdout)
     if rejets:
         diagnostics.append({"section": _SECTION, "code": "lignes_rejetees", "nombre": rejets})
     if contradictoires:
@@ -207,4 +242,4 @@ def _inventaire_pools_zfs():
     if not ressources and not rejets and code:
         etat, ressources = "inconnu", None
     return {_SECTION: {"etat": etat, "ressources": ressources, "couverture": couverture,
-                       "nombre_rejets": rejets}}, diagnostics
+                       "nombre_rejets": rejets}}, diagnostics, index

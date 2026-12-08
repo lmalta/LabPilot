@@ -2,7 +2,6 @@
 
 import json
 import re
-import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
@@ -10,7 +9,14 @@ from . import stockage_processus
 from .json_strict import lire_flottant_fini, refuser_constante
 from .stockage_contrats import FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection
 from .stockage_linux_commun import _ANCRAGE, _INACTIF, _identite_locale, _information
-from .stockage_zfs import _NOM_POOL, _NOMS_RESERVES, _entier_decimal
+from .stockage_zfs import (
+    _GUID,
+    _LIEN_POOL,
+    _entier_decimal,
+    _guid_canonique_valide,
+    _nom_pool_valide,
+    _relation_pool,
+)
 
 
 _ARGUMENTS = ("status", "-j")
@@ -46,9 +52,17 @@ _NON_DEMANDE = {"etat": "non_demande", "valeur": None}
 _PARENT = "parent_vdev"
 _BLOC = "bloc_sous_jacent"
 _PREUVE = "imbrication_zpool_status"
+
+
+def _identifiant_vdev_valide(identifiant):
+    pool, _, vdev = identifiant.partition(":")
+    return all(guid != "0" and _guid_canonique_valide(guid) for guid in (pool, vdev))
+
+
+_FORMAT_VDEV = FormatIdentifiant(r"[1-9][0-9]{0,19}:[1-9][0-9]{0,19}", 3, 41, _identifiant_vdev_valide)
 _SECTIONS = {_SECTION: RegleSection({_TYPE}, _METHODES)}
 _RESSOURCES = {_TYPE: ProfilRessource(
-    FormatIdentifiant(r"[1-9][0-9]{0,19}:[1-9][0-9]{0,19}", 3, 41),
+    _FORMAT_VDEV,
     {
         **dict.fromkeys(("sante", "disponibilite", "etat_natif"), _OBSERVE),
         **dict.fromkeys(("etat_administratif", "utilisation_reelle", "provisionnement_logique"), _INACTIF),
@@ -56,9 +70,15 @@ _RESSOURCES = {_TYPE: ProfilRessource(
     },
     etats_natifs=set(_ETATS),
     relations={
-        _PARENT: RegleRelation({"confirmee": _METHODES, "non_resolue": _METHODES},
-                               {_METHODE: {_PREUVE}}, exige_resolution=True),
-        _BLOC: RegleRelation({"non_resolue": _METHODES}),
+        _PARENT: RegleRelation(
+            {"confirmee": _METHODES, "non_resolue": _METHODES}, {_METHODE: {_PREUVE}}, exige_resolution=True,
+            references_natives={(_ANCRAGE["source"], _TYPE): _FORMAT_VDEV},
+        ),
+        _LIEN_POOL: _relation_pool(_METHODES, _GUID),
+        _BLOC: RegleRelation(
+            {"non_resolue": _METHODES},
+            references_natives={(_ANCRAGE["source"], None): _FORMAT_VDEV},
+        ),
     },
     attributs={"genre_bloc": _ATTENDU},
 )}
@@ -87,16 +107,11 @@ class _Vdev:
 
 
 def _collecter_topologie_zfs():
-    if not stockage_processus._VERROU_ZFS.acquire(blocking=False):
-        return None, "collecte_zfs_en_cours"
-    try:
-        if not stockage_processus._famille_disponible("zfs"):
-            return None, "processus_zfs_residuel"
-        stdout, stderr, retour, code = stockage_processus._executer_processus(
-            "zfs", _EXECUTABLES, _ARGUMENTS, time.monotonic() + stockage_processus._DELAI,
-        )
-    finally:
-        stockage_processus._VERROU_ZFS.release()
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+
+
+def _collecter_sous_verrou():
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
     if code:
         return None, code
     permission = re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I)
@@ -139,6 +154,8 @@ def _guid(valeur):
 def _indexer_vdevs(pools):
     occurrences = defaultdict(list)
     guids_pools = Counter()
+    identites_pools = set()
+    identites_rejetees = set()
     rejets = 0
 
     def parcourir(noeuds, pool, classe, parent=None, profondeur=1, remplacement=False):
@@ -185,11 +202,21 @@ def _indexer_vdevs(pools):
                 rejets += 1
 
     for nom, pool in pools.items():
-        if (type(pool) is not dict or not _NOM_POOL.fullmatch(nom)
-                or nom in _NOMS_RESERVES or pool.get("name") != nom or not (guid := _guid(pool.get("guid")))):
+        champs = pool if type(pool) is dict else {}
+        guid = _guid(champs.get("guid"))
+        nom_interne = champs.get("name")
+        nom_valide = _nom_pool_valide(nom)
+        if not nom_valide or guid is None or nom_interne != nom:
             rejets += 1
+            # Les noms et le GUID sont des indices indépendants sur une entrée rejetée.
+            noms = {candidat for candidat in (nom, nom_interne) if _nom_pool_valide(candidat)}
+            if noms:
+                identites_rejetees.update((candidat, guid) for candidat in noms)
+            elif guid is not None:
+                identites_rejetees.add((None, guid))
             continue
         guids_pools[guid] += 1
+        identites_pools.add((nom, guid))
         racines = pool.get("vdevs")
         # La racine représente le pool. Selon le rapport, ses métadonnées peuvent
         # omettre le GUID et le type. Seuls ses enfants sont des vdevs inventoriés.
@@ -202,7 +229,10 @@ def _indexer_vdevs(pools):
         for cle, classe in _CLASSES.items():
             if cle in pool:
                 parcourir(pool[cle], guid, classe)
-    return _resoudre_identites(occurrences, guids_pools, rejets)
+    identites_en_collision = {(nom, guid) for nom, guid in identites_pools if guids_pools[guid] > 1}
+    identites_rejetees.update(identites_en_collision)
+    identites_pools.difference_update(identites_en_collision)
+    return (*_resoudre_identites(occurrences, guids_pools, rejets), identites_pools, identites_rejetees)
 
 
 def _resoudre_identites(occurrences, guids_pools, rejets):
@@ -262,15 +292,19 @@ def _ressource_vdev(identifiant, vdev, index):
 
 
 def _inventaire_topologie_zfs():
-    stdout, code = _collecter_topologie_zfs()
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_topologie_zfs())
+    return sections, diagnostics
+
+
+def _projeter_rapport(stdout, code):
     diagnostics = [{"section": _SECTION, "code": code}] if code else []
     pools, erreur = _lire_pools(stdout) if stdout is not None else (None, None)
     if pools is None:
         if erreur:
             diagnostics.append({"section": _SECTION, "code": erreur})
         return {_SECTION: {"etat": "indisponible", "ressources": None,
-                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics
-    index, rejets, contradictoires = _indexer_vdevs(pools)
+                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics, (set(), set(), {})
+    index, rejets, contradictoires, identites_pools, identites_rejetees = _indexer_vdevs(pools)
     if rejets:
         diagnostics.append({"section": _SECTION, "code": "lignes_rejetees", "nombre": rejets})
     if contradictoires:
@@ -284,6 +318,12 @@ def _inventaire_topologie_zfs():
                                 "ressource": ressource["identite"]})
         if vdev.etat not in _ETATS or vdev.etat == "UNKNOWN":
             diagnostics.append({"section": _SECTION, "code": "etat_vdev_inconnu", "ressource": ressource["identite"]})
+    # Les vdevs dont le GUID de pool est ambigu ont été retirés par l’indexeur.
+    noms_par_guid = {guid: nom for nom, guid in identites_pools}
+    rattachements = {}
+    for identifiant in index:
+        guid = identifiant.partition(":")[0]
+        rattachements[identifiant] = (noms_par_guid[guid], guid)
     couverture = "limitee" if rejets or code == "permissions_insuffisantes" else "inconnue" if code else "complete"
     if couverture == "limitee":
         diagnostics.append({"section": _SECTION, "code": "couverture_limitee"})
@@ -291,4 +331,4 @@ def _inventaire_topologie_zfs():
     if not ressources and not rejets and code:
         etat, ressources = "inconnu", None
     return {_SECTION: {"etat": etat, "ressources": ressources, "couverture": couverture,
-                       "nombre_rejets": rejets}}, diagnostics
+                       "nombre_rejets": rejets}}, diagnostics, (identites_pools, identites_rejetees, rattachements)

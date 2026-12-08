@@ -1,22 +1,16 @@
 import json
 import subprocess
-from dataclasses import replace
 
 import pytest
 
 from labpilot import stockage_processus, stockage_zfs, stockage_zfs_datasets as datasets
-from labpilot.stockage_contrats import CAPACITE_MAX, FormatIdentifiant, construire_resultat_stockage
+from labpilot.stockage_contrats import CAPACITE_MAX, construire_resultat_stockage
 from labpilot.stockage_local import _PERIMETRE, _composer_profil
 
 
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
-_COMPOSE, _DEMANDE = _composer_profil(datasets)
-_FORMAT_LINUX = _COMPOSE.reference_native
-# Simule l’union des formats de références proposée pour la future intégration.
-_PROFIL = replace(_COMPOSE, reference_native=FormatIdentifiant(
-    rf"(?:{_FORMAT_LINUX.motif})|(?:{datasets._NOM_NATIF.motif})",
-    _FORMAT_LINUX.minimum, datasets._NOM_NATIF.maximum,
-))
+_PROFIL, _DEMANDE = _composer_profil(datasets)
+_FORMAT_LINUX = _PROFIL.reference_native
 
 
 def ligne(nom="tank", guid="1", genre="filesystem", **mesures):
@@ -415,11 +409,13 @@ def test_composition_des_declarations_avec_les_collecteurs_linux(simuler_process
 
 
 @pytest.mark.parametrize("parent", ["tank/espace local:2", "tank/" + "a" * 248])
-def test_reference_hierarchique_exige_un_format_global_etendu(simuler_processus_stockage, parent):
+def test_reference_hierarchique_validee_par_le_profil_compose(simuler_processus_stockage, parent):
+    from labpilot import stockage_blocs
+
     simuler_processus_stockage(ligne(parent + "/x"))
     sections, diagnostics = datasets._inventaire_datasets_zfs()
-    with pytest.raises(ValueError, match="Identifiant de stockage invalide"):
-        construire_resultat_stockage(_COMPOSE, dict(_PERIMETRE), _DEMANDE, sections, diagnostics)
-    resultat = construire_resultat_stockage(_PROFIL, dict(_PERIMETRE), _DEMANDE, sections, diagnostics)
+    profil, _ = _composer_profil(stockage_blocs, datasets)
+    sections["blocs"] = {"etat": "non_demande", "ressources": None, "nombre_rejets": 0, "couverture": None}
+    resultat = construire_resultat_stockage(profil, dict(_PERIMETRE), _DEMANDE, sections, diagnostics)
     lien, = par_guid(resultat)["1"]["relations"]["valeur"]
     assert lien["etat"] == "non_resolue" and lien["cible"]["reference_native"] == parent

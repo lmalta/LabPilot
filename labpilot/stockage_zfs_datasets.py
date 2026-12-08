@@ -1,8 +1,8 @@
 """Inventaire des filesystems et volumes visibles dans un rapport zfs list."""
 
 import re
-import time
 from collections import Counter, defaultdict
+from dataclasses import replace
 
 from . import stockage_processus
 from .stockage_contrats import (
@@ -21,7 +21,14 @@ from .stockage_linux_commun import (
     _identite_locale,
     _information,
 )
-from .stockage_zfs import _NOM_POOL, _NOMS_RESERVES, _entier_decimal
+from .stockage_zfs import (
+    _GUID,
+    _LIEN_POOL,
+    _NOM_POOL,
+    _entier_decimal,
+    _nom_pool_valide,
+    _relation_pool,
+)
 
 
 _COLONNES = (
@@ -35,19 +42,30 @@ _METHODE = "zfs_list"
 _METHODES = frozenset({_METHODE})
 _ORIGINE = {**_ANCRAGE, "methode": _METHODE}
 _TYPES = {"filesystem": "zfs_filesystem", "volume": "zfs_zvol"}
-_IDENTIFIANT = FormatIdentifiant(r"0|[1-9][0-9]{0,19}", 1, 20)
 _COMPOSANT = r"[A-Za-z0-9_.: -]+"
-_NOM_NATIF = FormatIdentifiant(rf"{_NOM_POOL.pattern}(?:/{_COMPOSANT})*", 1, 255)
 _FACTEUR = re.compile(r"([0-9]{1,12})\.([0-9]{2})x?")
 _PARENT = "parent_dataset"
 _PREUVE = "hierarchie_meme_rapport"
 _NON_DEMANDE = {"etat": "non_demande", "valeur": None}
 _NON_APPLICABLE = {"etat": "non_applicable", "valeur": None}
 _ATTENDU = RegleChamp(True, {"connu", "inconnu"}, _METHODES)
+
+
+def _composants_dataset_valides(nom):
+    racine, *composants = nom.split("/")
+    return _nom_pool_valide(racine) and not {".", ".."}.intersection(composants)
+
+
+# La grammaire ASCII rend la limite de 255 octets équivalente à celle en caractères.
+_NOM_NATIF = FormatIdentifiant(rf"{_NOM_POOL.motif}(?:/{_COMPOSANT})*", 1, 255, _composants_dataset_valides)
+_REFERENCE_DATASET = replace(_NOM_NATIF, valide=lambda nom: ":/" not in nom and _composants_dataset_valides(nom))
+
+
 _RELATION = RegleRelation(
     {"confirmee": _METHODES, "non_resolue": _METHODES},
     {_METHODE: {_PREUVE}},
     exige_resolution=True,
+    references_natives={(_ANCRAGE["source"], "zfs_filesystem"): _REFERENCE_DATASET},
 )
 
 # Colonne -> (groupe du contrat, champ, portée de mesure).
@@ -82,7 +100,7 @@ def _profil_ressource(type_ressource):
             else RegleChamp(True, {"connu", "inconnu"}, _METHODES, {portee})
         )
         (champs if groupe == "capacites" else metriques)[champ] = regle
-    return ProfilRessource(_IDENTIFIANT, champs, relations={_PARENT: _RELATION},
+    return ProfilRessource(_GUID, champs, relations={_PARENT: _RELATION, _LIEN_POOL: _relation_pool(_METHODES, _NOM_POOL)},
                            metriques=metriques, attributs={"nom": _ATTENDU})
 
 
@@ -103,16 +121,11 @@ _DIAGNOSTICS = {
 
 
 def _collecter_datasets_zfs():
-    if not stockage_processus._VERROU_ZFS.acquire(blocking=False):
-        return None, "collecte_zfs_en_cours"
-    try:
-        if not stockage_processus._famille_disponible("zfs"):
-            return None, "processus_zfs_residuel"
-        stdout, stderr, retour, code = stockage_processus._executer_processus(
-            "zfs", _EXECUTABLES, _ARGUMENTS, time.monotonic() + stockage_processus._DELAI,
-        )
-    finally:
-        stockage_processus._VERROU_ZFS.release()
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+
+
+def _collecter_sous_verrou():
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
     if code:
         return None, code
     permission = re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I)
@@ -127,14 +140,6 @@ def _collecter_datasets_zfs():
         return None, "format_non_supporte"
     diagnostic = "permissions_insuffisantes" if permission else "avertissement_zfs_list" if stderr else None
     return stdout, diagnostic
-
-
-def _nom_dataset_valide(nom):
-    # entity_namecheck compte les octets hors NUL et réserve % aux clones internes.
-    if len(nom.encode("utf-8")) > _NOM_NATIF.maximum or not re.fullmatch(_NOM_NATIF.motif, nom):
-        return False
-    racine, *composants = nom.split("/")
-    return racine not in _NOMS_RESERVES and not {".", ".."}.intersection(composants)
 
 
 def _indexer_datasets(stdout):
@@ -154,7 +159,7 @@ def _indexer_datasets(stdout):
             continue
         nom, texte_guid, genre, *mesures = colonnes
         entier_guid = _entier_decimal(texte_guid, 20, 2**64 - 1)
-        if entier_guid is None or not _nom_dataset_valide(nom):
+        if entier_guid is None or not _NOM_NATIF.accepte(nom):
             rejets += 1
             continue
         guid = str(entier_guid)
@@ -214,7 +219,7 @@ def _relations(nom, identites_par_nom):
     if identite:
         lien = {"type": _PARENT, "etat": "confirmee", "cible": identite,
                 "provenance": {**_ORIGINE, "preuve": _PREUVE}}
-    elif ":/" not in parent:
+    elif _REFERENCE_DATASET.accepte(parent):
         lien = {"type": _PARENT, "etat": "non_resolue",
                 "cible": {"reference_native": parent, "type_ressource": "zfs_filesystem"},
                 "provenance": _ORIGINE}
@@ -253,12 +258,15 @@ def _ressource_dataset(nom, identite, mesures, identites_par_nom):
 
 
 def _inventaire_datasets_zfs():
-    """Retourne la section et ses diagnostics pour la validation du contrat commun."""
-    stdout, code = _collecter_datasets_zfs()
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_datasets_zfs())
+    return sections, diagnostics
+
+
+def _projeter_rapport(stdout, code):
     diagnostics = [{"section": _SECTION, "code": code}] if code else []
     if stdout is None:
         return {_SECTION: {"etat": "indisponible", "ressources": None,
-                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics
+                           "couverture": "inconnue", "nombre_rejets": 0}}, diagnostics, {}
     lignes, rejets, contradictoires = _indexer_datasets(stdout)
     if rejets:
         diagnostics.append({"section": _SECTION, "code": "lignes_rejetees", "nombre": rejets})
@@ -272,6 +280,7 @@ def _inventaire_datasets_zfs():
         diagnostics.extend({"section": _SECTION, "code": incident, "ressource": identites[nom],
                             **({"champ": champ} if champ else {})}
                            for incident, champ in incidents)
+    noms = {identite["identifiant_natif"]: nom for nom, identite in identites.items()}
     couverture = "limitee" if rejets or code == "permissions_insuffisantes" else "inconnue" if code else "complete"
     if couverture == "limitee":
         diagnostics.append({"section": _SECTION, "code": "couverture_limitee"})
@@ -279,4 +288,4 @@ def _inventaire_datasets_zfs():
     if not ressources and not rejets and code:
         etat, ressources = "inconnu", None
     return {_SECTION: {"etat": etat, "ressources": ressources, "couverture": couverture,
-                       "nombre_rejets": rejets}}, diagnostics
+                       "nombre_rejets": rejets}}, diagnostics, noms

@@ -981,3 +981,48 @@ def test_espaces_reference_et_logique_independants_des_capacites(profil, referen
     assert {nom: info["valeur"] for nom, info in sortie["metriques"].items()} == dict(
         zip(MESURES_ESPACE, (str(reference), str(logique))),
     )
+
+
+def test_relations_partielles_degradent_le_statut_sans_diagnostic(profil):
+    brut = volume()
+    brut["relations"] = {**qualifie("connu", [lien("declaree")], provenance()), "completude": "partielle"}
+    cible = volume("002")
+    cible["relations"] = qualifie("connu", [], provenance())
+    demande = {"volumes": frozenset({"relations"})}
+    resultat = collecte(profil, [brut, cible], demande=demande)
+    partielle, vide = (r["relations"] for r in volumes_du(resultat))
+    assert partielle == brut["relations"]
+    assert vide == cible["relations"]
+    assert resultat["diagnostics"] == []
+    assert resultat["statut"] == "partielle"
+
+
+@pytest.mark.parametrize("etat,valeur", [("connu", []), ("inconnu", None)])
+def test_relations_vides_et_inconnues_sans_completude(profil, etat, valeur):
+    brut = volume()
+    brut["relations"] = qualifie(etat, valeur, provenance() if etat == "connu" else None)
+    resultat = collecte(profil, [brut], demande={"volumes": frozenset({"relations"})})
+    assert volumes_du(resultat)[0]["relations"] == brut["relations"]
+
+
+@pytest.mark.parametrize("etat,valeur,completude", [
+    ("connu", [], "partielle"), ("inconnu", None, "partielle"), ("indisponible", None, "partielle"),
+    ("connu", None, "partielle"), ("connu", [lien("declaree")], "complete"),
+    ("connu", [lien("declaree")], None), ("connu", [lien("declaree")], []),
+    ("connu", [lien("confirmee")], "partielle"),
+])
+def test_completude_relations_incoherente_refusee(profil, etat, valeur, completude):
+    brut = volume()
+    brut["relations"] = {**qualifie(etat, valeur, provenance()), "completude": completude}
+    with pytest.raises(ValueError):
+        collecte(profil, [brut], demande={"volumes": frozenset({"relations"})})
+
+
+@pytest.mark.parametrize("champ", ["sante", "capacite", "occupation"])
+def test_completude_reservee_aux_relations(profil, champ):
+    brut = volume()
+    info = {"sante": brut["sante"], "capacite": brut["capacites"][TOTAL],
+            "occupation": brut["occupation"][REEL]}[champ]
+    info["completude"] = "partielle"
+    with pytest.raises(ValueError, match="Structure de stockage invalide"):
+        collecte(profil, [brut])

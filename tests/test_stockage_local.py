@@ -27,7 +27,9 @@ def test_findmnt_indisponible_conserve_les_blocs(simuler_montages_stockage, donn
     ("indisponible", "405c3f342d23bea433e8975b1ad9f27035815dbe1b53c34acb96f823774ea2bd",
      "bbc100eef08f3d34b278356c9c3721d196506a16b69744480f7a42b74f766a59"),
 ])
-def test_sorties_publiques_identiques_a_la_reference(monkeypatch, etat, empreinte_blocs, empreinte_stockage):
+def test_sorties_publiques_identiques_a_la_reference(
+    monkeypatch, simuler_rapports_zfs, etat, empreinte_blocs, empreinte_stockage,
+):
     def uuid(numero):
         return f"A{numero:05d}-bcDE-Fghi-JKLm-nOpQ-rSTu-V01234"
 
@@ -65,8 +67,20 @@ def test_sorties_publiques_identiques_a_la_reference(monkeypatch, etat, empreint
     monkeypatch.setattr(stockage_montages, "_collecter_findmnt", simuler("findmnt", montages))
     monkeypatch.setattr(stockage_montages, "_mesurer_montage", simuler("fstatvfs", (compteurs, None)))
     monkeypatch.setattr(stockage_lvm, "_rapports_lvm", simuler("lvm", rapports))
-    for resultat, empreinte in ((stockage_local.etat_blocs_locaux(), empreinte_blocs),
-                               (stockage_local.etat_stockage_local(), empreinte_stockage)):
+    appels_zfs, _ = simuler_rapports_zfs() if etat != "indisponible" else simuler_rapports_zfs(("absent",) * 3)
+    resultat_blocs = stockage_local.etat_blocs_locaux()
+    assert appels_zfs == []
+    resultat_stockage = stockage_local.etat_stockage_local()
+    assert len(appels_zfs) == 3
+    assert resultat_stockage["statut"] == etat
+    sections_zfs = {"zfs_pools", "zfs_datasets", "zfs_vdevs"}
+    assert sections_zfs <= resultat_stockage["sections"].keys()
+    projection_linux = {
+        **resultat_stockage,
+        "sections": {nom: section for nom, section in resultat_stockage["sections"].items() if nom not in sections_zfs},
+        "diagnostics": [d for d in resultat_stockage["diagnostics"] if d["section"] not in sections_zfs],
+    }
+    for resultat, empreinte in ((resultat_blocs, empreinte_blocs), (projection_linux, empreinte_stockage)):
         assert resultat["statut"] == etat
         sortie = json.dumps(resultat, ensure_ascii=False, allow_nan=False).encode()
         assert hashlib.sha256(sortie).hexdigest() == empreinte
