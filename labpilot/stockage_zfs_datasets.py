@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 
 from . import stockage_processus
+from .stockage_budget import BudgetStockage
 from .stockage_contrats import (
     CAPACITE_MAX,
     FormatIdentifiant,
@@ -120,12 +121,14 @@ _DIAGNOSTICS = {
 }
 
 
-def _collecter_datasets_zfs():
-    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+def _collecter_datasets_zfs(*, budget: BudgetStockage | None = None):
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou, budget=budget)
 
 
-def _collecter_sous_verrou():
-    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
+def _collecter_sous_verrou(*, budget: BudgetStockage | None = None):
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(
+        _EXECUTABLES, _ARGUMENTS, budget=budget,
+    )
     if code:
         return None, code
     permission = re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I)
@@ -257,8 +260,8 @@ def _ressource_dataset(nom, identite, mesures, identites_par_nom):
     return ressource, incidents
 
 
-def _inventaire_datasets_zfs():
-    sections, diagnostics, _ = _projeter_rapport(*_collecter_datasets_zfs())
+def _inventaire_datasets_zfs(*, budget: BudgetStockage | None = None):
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_datasets_zfs(budget=budget))
     return sections, diagnostics
 
 

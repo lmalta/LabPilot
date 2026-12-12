@@ -1,8 +1,10 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from labpilot import stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus
+from labpilot.stockage_budget import BudgetStockage
 
 
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
@@ -439,3 +441,212 @@ def test_compatibilite_du_snapshot_avec_son_origine(
     assert relations["appartient_a_vg"]["etat"] == "confirmee"
     if snapshot_thin:
         assert relations["adosse_a_thin_pool"]["etat"] == "confirmee"
+
+
+_GENRES = ("pv", "vg", "lv")
+_TEMPS = "budget_global_temps_epuise"
+_VOLUME = "budget_global_volume_epuise"
+
+
+def _rapport(genre, *lignes):
+    return json.dumps({"report": [{genre: lignes}]}).encode()
+
+
+@pytest.fixture
+def simulation_lvm(monkeypatch, simuler_processus_stockage):
+    trace = SimpleNamespace(instant=100, enfants=[], pendant={}, apres={}, residuel=None, lectures=[],
+                            sorties=[_rapport(g, f()) for g, f in zip(_GENRES, (pv_lvm, vg_lvm, lv_lvm))],
+                            erreurs=[b""] * 3)
+    trace.horloge = lambda: trace.instant
+    trace.budget = BudgetStockage.creer(horloge=trace.horloge)
+    nettoyer = stockage_processus._nettoyer_processus
+
+    def executer(famille, chemins, arguments, echeance, **options):
+        assert stockage_processus._VERROU_LVM.locked() and famille == "lvm"
+        assert options.get("budget") is trace.budget and echeance == trace.instant + 2
+        i = _GENRES.index(chemins[0].split("/")[-1][:-1])
+        if "lvm" in stockage_processus._PROCESSUS_RESIDUELS:
+            # Garder le groupe simulé précédent visible lors du contrôle de sécurité.
+            monkeypatch.setattr(stockage_processus.subprocess, "Popen", lambda *a, **k: pytest.fail("Lancement interdit"))
+            return stockage_processus._executer_processus(famille, chemins, arguments, echeance, **options)
+        enfant, appels, lectures = simuler_processus_stockage(trace.sorties[i], trace.erreurs[i])
+        enfant.groupe_residuel = i == trace.residuel
+        lire = stockage_processus.os.read
+
+        def lecture(fd, taille):
+            if trace.budget is not None:
+                assert 0 < taille <= trace.budget.octets_restants
+            bloc = lire(fd, taille)
+            trace.instant = trace.pendant.get(i, trace.instant)
+            return bloc
+
+        monkeypatch.setattr(stockage_processus.os, "read", lecture)
+        resultat = stockage_processus._executer_processus(famille, chemins, arguments, echeance, **options)
+        if appels:
+            assert i == len(trace.enfants) and len(appels) == 1
+            args, params = appels[0]
+            assert args[0] == (f"/usr/bin/{_GENRES[i]}s", *stockage_lvm._COMMANDES_LVM[_GENRES[i]][1])
+            assert not params["shell"] and params["env"] == stockage_processus._ENVIRONNEMENT
+            assert enfant.stdout.ferme and enfant.stderr.ferme
+            trace.enfants.append(enfant)
+            trace.lectures.append(lectures)
+        else:
+            assert not lectures and not enfant.attentes
+        return resultat
+
+    def terminer(enfant, termine):
+        assert stockage_processus._VERROU_LVM.locked()
+        residuel = nettoyer(enfant, termine)
+        trace.instant = trace.apres.get(len(trace.enfants), trace.instant)
+        return residuel
+
+    monkeypatch.setattr(stockage_lvm, "_executer_processus", executer)
+    monkeypatch.setattr(stockage_processus, "_nettoyer_processus", terminer)
+    yield trace
+    assert not stockage_processus._VERROU_LVM.locked()
+
+
+def _observer_lvm(trace, lancements, *codes):
+    sections, diagnostics = stockage_lvm._inventaire_lvm({}, budget=trace.budget)
+    assert len(trace.enfants) == lancements and len(codes) == 3
+    assert diagnostics == [{"section": "lvm_" + g, "code": c} for g, c in zip(_GENRES, codes) if c]
+    for genre, code, taille in zip(_GENRES, codes, (1000, 2000, 200)):
+        section = sections["lvm_" + genre]
+        if code:
+            assert section == {"etat": "indisponible", "ressources": None, "nombre_rejets": 0, "couverture": "inconnue"}
+            continue
+        assert section["etat"] == "connu" and section["couverture"] == "complete"
+        ressource, = section["ressources"]
+        total = ressource["capacites"]["capacite_totale_octets"]
+        assert total["valeur"] == taille and total["provenance"]["methode"] == genre + "s"
+        if genre != "vg":
+            lien = relations_par_type(ressource)["appartient_a_vg"]
+            assert lien["etat"] == ("non_resolue" if codes[1] else "confirmee")
+    return sections
+
+
+@pytest.mark.parametrize("duree,volume,code", [
+    (0, 100, _TEMPS), (0.1, 100, "reserve_nettoyage_insuffisante"), (18, 0, _VOLUME),
+])
+def test_refus_initial_lvm(simulation_lvm, duree, volume, code):
+    t = simulation_lvm
+    t.budget = BudgetStockage.creer(duree, capacite=volume, horloge=t.horloge)
+    _observer_lvm(t, 0, code, code, code)
+
+
+@pytest.mark.parametrize("i", range(3))
+@pytest.mark.parametrize("cause", ["lecture", "nettoyage", "exact", "tronque"])
+def test_interruption_lvm(simulation_lvm, i, cause):
+    t = simulation_lvm
+    cumul = sum(map(len, t.sorties[:i + 1]))
+    acquis = i
+    code = _TEMPS
+    if cause == "lecture":
+        t.budget = BudgetStockage.creer(1, horloge=t.horloge)
+        t.pendant[i] = 101
+    elif cause == "nettoyage":
+        t.apres[i] = 119
+        acquis += 1
+    else:
+        code = _VOLUME
+        cumul -= int(cause == "tronque")
+        t.budget = BudgetStockage.creer(capacite=cumul, horloge=t.horloge)
+    _observer_lvm(t, i + 1, *([None] * acquis + [code] * (3 - acquis)))
+    assert t.budget.octets_consommes == cumul
+    if cause != "nettoyage":
+        assert list(t.lectures[i]) == [10] and len(t.lectures[i][10]) == 1
+
+
+def test_fenetre_reduite_et_flux_cumules_lvm(simulation_lvm, monkeypatch):
+    t = simulation_lvm
+    t.erreurs = [b" ", b"  ", b"\n"]
+    t.budget = BudgetStockage.creer(0.5, horloge=t.horloge)
+    t.budget.consommer(57)
+    sections = _observer_lvm(t, 3, None, None, None)
+    assert t.budget.octets_consommes == 57 + 4 + sum(map(len, t.sorties))
+    assert all(p.attentes == pytest.approx([0.3]) for p in t.enfants)
+    t.budget = None
+    t.enfants.clear()
+    for module in (stockage_processus, stockage_lvm):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=t.horloge))
+    assert stockage_lvm._inventaire_lvm({}) == (sections, [])
+
+
+@pytest.mark.parametrize("cas,code", [
+    ("delai", "delai_depasse"), ("json", "structure_invalide"), ("plafond", None),
+    ("temoin", "sortie_trop_grande"), ("simultane", "sortie_trop_grande"),
+])
+def test_poursuite_apres_pvs(simulation_lvm, cas, code):
+    t = simulation_lvm
+    if cas == "delai":
+        t.pendant[0] = 102
+    elif cas == "json":
+        t.sorties[0] = b'{"report":[],"report":"prive"}'
+        t.erreurs[0] = b"prive"
+    else:
+        t.sorties[0] = t.sorties[0].ljust(1024 * 1024) + (b"" if cas == "plafond" else b"x")
+    if cas == "simultane":
+        t.budget = BudgetStockage.creer(capacite=len(t.sorties[0]), horloge=t.horloge)
+        _observer_lvm(t, 1, code, _VOLUME, _VOLUME)
+        assert t.budget.octets_restants == 0
+    else:
+        _observer_lvm(t, 3, code, None, None)
+        assert t.budget.octets_consommes == sum(map(len, t.sorties + t.erreurs))
+    if cas in ("temoin", "simultane"):
+        assert t.lectures[0][10][-1] == 1
+
+
+@pytest.mark.parametrize("i", [-1, 0, 1])
+@pytest.mark.parametrize("fin", [100, 119])
+def test_residuel_prioritaire_lvm(simulation_lvm, simuler_processus_stockage, i, fin):
+    t = simulation_lvm
+    if i == -1:
+        enfant, _, _ = simuler_processus_stockage()
+        stockage_processus._PROCESSUS_RESIDUELS["lvm"] = enfant
+        t.instant = fin
+    else:
+        t.residuel = i
+        t.apres[i] = fin
+    _observer_lvm(t, i + 1, *([None] * (i + 1) + ["processus_residuel"] * (2 - i)))
+
+
+def test_verrou_lvm_prioritaire(simulation_lvm):
+    simulation_lvm.instant = 119
+    with stockage_processus._VERROU_LVM:
+        _observer_lvm(simulation_lvm, 0, *(["collecte_lvm_en_cours"] * 3))
+
+
+def test_rejet_partiel_et_expiration_lvm(simulation_lvm):
+    t = simulation_lvm
+    t.sorties[1] = _rapport("vg", vg_lvm(), {})
+    t.apres[1] = 118
+    sections, diagnostics = stockage_lvm._inventaire_lvm({}, budget=t.budget)
+    assert sections["lvm_vg"]["couverture"] == "limitee"
+    pv, = sections["lvm_pv"]["ressources"]
+    assert relations_par_type(pv)["appartient_a_vg"]["etat"] == "confirmee"
+    assert diagnostics == [{"section": "lvm_vg", "code": "couverture_limitee"},
+                           {"section": "lvm_vg", "code": "lignes_rejetees", "nombre": 1},
+                           {"section": "lvm_lv", "code": _TEMPS}]
+
+
+def test_delai_unitaire_masque_expiration_lvm(simulation_lvm):
+    t = simulation_lvm
+    t.pendant[0] = 118
+    _observer_lvm(t, 1, "delai_depasse", _TEMPS, _TEMPS)
+    assert t.budget.octets_consommes == len(t.sorties[0])
+
+
+@pytest.mark.parametrize("nombre", [1, 2])
+def test_volume_epuise_entre_rapports_lvm(simulation_lvm, monkeypatch, nombre):
+    t = simulation_lvm
+    lire = stockage_lvm._lire_rapport_lvm
+
+    def rapport(genre, *, budget):
+        resultat = lire(genre, budget=budget)
+        if genre == _GENRES[nombre - 1]:
+            # Injection d'un débit externe après validation complète du rapport.
+            budget.consommer(budget.octets_restants)
+        return resultat
+
+    monkeypatch.setattr(stockage_lvm, "_lire_rapport_lvm", rapport)
+    _observer_lvm(t, nombre, *([None] * nombre + [_VOLUME] * (3 - nombre)))

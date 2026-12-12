@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from labpilot import (
     stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus,
     stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie,
 )
+from labpilot.stockage_budget import BudgetStockage
 from labpilot.stockage_contrats import construire_resultat_stockage
 from labpilot.stockage_linux_commun import _identite_locale
 from labpilot.stockage_zfs_assemblage import _CONFLIT, _ajouter_lien_pool, _inventaire_zfs
@@ -454,3 +456,209 @@ def test_format_natif_borne_avant_validation_specialisee(format_natif, borne):
     assert appels == []
     assert format_instrumente.accepte(borne)
     assert appels == [borne]
+
+
+_TEMPS = "budget_global_temps_epuise"
+_VOLUME = "budget_global_volume_epuise"
+_RAPPORTS = (
+    ligne_pool(), ligne("tank", "8") + ligne("tank/vol", "9", "volume"),
+    rapport(pool(enfants=arbre(vdev("mirror-0", "2", "mirror", vdevs=arbre(vdev("sda", "3", path="/dev/sda")))))),
+)
+_ENTREES = (stockage_zfs._inventaire_pools_zfs, stockage_zfs_datasets._inventaire_datasets_zfs,
+            stockage_zfs_topologie._inventaire_topologie_zfs)
+
+
+@pytest.fixture
+def lot(monkeypatch, simuler_rapports_zfs):
+    t = SimpleNamespace(instant=100, pendant={}, apres={}, residuel=None, saturer=None, lectures=[],
+                        rapports=[{"stdout": sortie} for sortie in _RAPPORTS])
+    t.horloge = lambda: t.instant
+    t.budget = BudgetStockage.creer(horloge=t.horloge)
+    lancer = stockage_processus._executer_processus
+    t.lancer = lancer
+    flux = stockage_processus._lire_flux
+    nettoyer = stockage_processus._nettoyer_processus
+
+    def executer(famille, chemins, arguments, echeance, *, budget):
+        assert famille == "zfs" and stockage_processus._VERROU_ZFS.locked()
+        assert budget is t.budget and echeance == t.instant + 2
+        return lancer(famille, chemins, arguments, echeance, budget=budget)
+
+    def lire_flux(enfant, *args):
+        i = len(t.appels) - 1
+        lire = stockage_processus.os.read
+
+        def lecture(fd, taille):
+            assert 0 < taille <= t.budget.octets_restants
+            bloc = lire(fd, taille)
+            t.lectures.append((i, taille, len(bloc)))
+            t.instant = t.pendant.get(i, t.instant)
+            return bloc
+
+        monkeypatch.setattr(stockage_processus.os, "read", lecture)
+        return flux(enfant, *args)
+
+    def terminer(enfant, termine):
+        assert stockage_processus._VERROU_ZFS.locked()
+        i = len(t.appels) - 1
+        enfant.groupe_residuel = i == t.residuel
+        reste = nettoyer(enfant, termine)
+        t.instant = t.apres.get(i, t.instant)
+        if i == t.saturer:
+            # Débit externe simulé entre deux commandes.
+            t.budget.consommer(t.budget.octets_restants)
+        return reste
+
+    t.appels, t.enfants = simuler_rapports_zfs(t.rapports)
+    monkeypatch.setattr(stockage_processus, "_executer_processus", executer)
+    monkeypatch.setattr(stockage_processus, "_lire_flux", lire_flux)
+    monkeypatch.setattr(stockage_processus, "_nettoyer_processus", terminer)
+    yield t
+    assert not stockage_processus._VERROU_ZFS.locked()
+    assert all(p.stdout.ferme and p.stderr.ferme for p in t.enfants)
+
+
+def _observer(lot, lancements, *causes):
+    sections, diagnostics = _inventaire_zfs(budget=lot.budget)
+    assert len(lot.appels) == lancements
+    assert diagnostics == [{"section": s, "code": c} for s, c in zip(_SECTIONS, causes, strict=True) if c]
+    for nom, cause in zip(_SECTIONS, causes):
+        section = sections[nom]
+        if cause:
+            assert section == {"etat": "indisponible", "ressources": None, "nombre_rejets": 0, "couverture": "inconnue"}
+            continue
+        assert section["etat"] == "connu" and section["couverture"] == "complete"
+        index = {r["identite"]["identifiant_natif"]: r for r in section["ressources"]}
+        if nom == "zfs_pools":
+            assert index["1"]["capacites"]["capacite_totale_octets"]["valeur"] == 1000
+            continue
+        if nom == "zfs_datasets":
+            enfant = index["9"]
+            capacite = enfant["capacites"]["capacite_provisionnee_octets"]
+            assert capacite["valeur"] == 256 and capacite["provenance"]["observation"] == "zfs-list-1"
+            assert liens(enfant)["parent_dataset"]["cible"] == index["8"]["identite"]
+        else:
+            enfant = index["1:3"]
+            assert liens(enfant)["parent_vdev"]["cible"] == index["1:2"]["identite"]
+            assert liens(enfant)["bloc_sous_jacent"]["etat"] == "non_resolue"
+        assert liens(enfant)["pool_zfs"]["etat"] == ("non_resolue" if causes[0] else "declaree")
+    return sections
+
+
+@pytest.mark.parametrize("duree,volume,code", [
+    (0, 100, _TEMPS), (0.1, 100, "reserve_nettoyage_insuffisante"), (18, 0, _VOLUME),
+])
+def test_refus_initial_zfs(lot, duree, volume, code):
+    lot.budget = BudgetStockage.creer(duree, capacite=volume, horloge=lot.horloge)
+    _observer(lot, 0, code, code, code)
+
+
+@pytest.mark.parametrize("i", range(3))
+@pytest.mark.parametrize("cause", ["lecture", "nettoyage", "exact", "tronque"])
+def test_interruption_zfs(lot, i, cause):
+    cumul = sum(map(len, _RAPPORTS[:i + 1]))
+    acquis = i
+    code = _TEMPS
+    if cause == "lecture":
+        lot.budget = BudgetStockage.creer(1, horloge=lot.horloge)
+        lot.pendant[i] = 101
+    elif cause == "nettoyage":
+        lot.apres[i] = 119
+        acquis += 1
+    else:
+        code = _VOLUME
+        cumul -= int(cause == "tronque")
+        lot.budget = BudgetStockage.creer(capacite=cumul, horloge=lot.horloge)
+    _observer(lot, i + 1, *([None] * acquis + [code] * (3 - acquis)))
+    assert lot.budget.octets_consommes == cumul
+    if cause != "nettoyage":
+        assert sum(position == i for position, _, _ in lot.lectures) == 1
+
+
+@pytest.mark.parametrize("i", [0, 1])
+def test_volume_entre_rapports_zfs(lot, i):
+    lot.saturer = i
+    _observer(lot, i + 1, *([None] * (i + 1) + [_VOLUME] * (2 - i)))
+
+
+@pytest.mark.parametrize("i", [0, 1])
+def test_delai_unitaire_zfs(lot, i):
+    lot.pendant[i] = 102
+    causes = [None] * 3
+    causes[i] = "delai_depasse"
+    _observer(lot, 3, *causes)
+    assert lot.budget.octets_consommes == sum(map(len, _RAPPORTS))
+
+
+def test_expiration_masquee_zfs(lot):
+    lot.pendant[0] = 118
+    _observer(lot, 1, "delai_depasse", _TEMPS, _TEMPS)
+
+
+@pytest.mark.parametrize("temoin,global_epuise", [(False, False), (True, False), (True, True)])
+def test_plafond_zfs(lot, temoin, global_epuise):
+    taille = 1024 * 1024
+    lot.rapports[2]["stdout"] = _RAPPORTS[2].ljust(taille + temoin)
+    cumul = sum(map(len, _RAPPORTS[:2])) + taille + temoin
+    if global_epuise:
+        lot.budget = BudgetStockage.creer(capacite=cumul, horloge=lot.horloge)
+    _observer(lot, 3, None, None, "sortie_trop_grande" if temoin else None)
+    assert lot.budget.octets_consommes == cumul
+    assert lot.lectures[-1] == (2, 1, int(temoin))
+
+
+def test_rejets_et_flux_zfs(lot):
+    for r in lot.rapports:
+        r["stdout"] += b"prive\n"
+        r["stderr"] = b"prive"
+    lot.budget.consommer(57)
+    sections, diagnostics = _inventaire_zfs(budget=lot.budget)
+    assert lot.budget.octets_consommes == 57 + sum(len(r["stdout"]) + len(r["stderr"]) for r in lot.rapports)
+    assert "prive" not in json.dumps(diagnostics)
+    for nom in _SECTIONS[:2]:
+        assert sections[nom]["couverture"] == "limitee" and sections[nom]["ressources"]
+        assert sections[nom]["nombre_rejets"] == 1
+    assert sections["zfs_vdevs"]["ressources"] is None
+    assert {"section": "zfs_vdevs", "code": "structure_invalide"} in diagnostics
+
+
+@pytest.mark.parametrize("i", [-1, 0, 1])
+@pytest.mark.parametrize("instant", [100, 119])
+def test_residuel_zfs_budget(lot, i, instant):
+    if i == -1:
+        stockage_processus._PROCESSUS_RESIDUELS["zfs"] = SimpleNamespace(poll=lambda: None)
+        lot.instant = instant
+    else:
+        lot.residuel = i
+        lot.apres[i] = instant
+    _observer(lot, i + 1, *([None] * (i + 1) + ["processus_residuel"] * (2 - i)))
+
+
+def test_verrou_zfs_budget(lot):
+    with stockage_processus._VERROU_ZFS:
+        for entree in (*_ENTREES, _inventaire_zfs):
+            _, diagnostics = entree(budget=lot.budget)
+            assert {d["code"] for d in diagnostics} == {"collecte_zfs_en_cours"}
+    assert not lot.appels
+    for entree in _ENTREES:
+        _, diagnostics = entree(budget=lot.budget)
+        assert not diagnostics and not stockage_processus._VERROU_ZFS.locked()
+    assert len(lot.appels) == 3 and lot.budget.octets_consommes == sum(map(len, _RAPPORTS))
+
+
+def test_fenetre_reduite_zfs(lot, monkeypatch, simuler_rapports_zfs):
+    lot.budget = BudgetStockage.creer(0.5, horloge=lot.horloge)
+    sections = _observer(lot, 3, None, None, None)
+    assert all(p.attentes == pytest.approx([0.3]) for p in lot.enfants)
+    monkeypatch.setattr(stockage_processus, "_executer_processus", lot.lancer)
+    monkeypatch.setattr(stockage_processus, "time", SimpleNamespace(monotonic=lot.horloge))
+    simuler_rapports_zfs(lot.rapports)
+    assert _inventaire_zfs() == (sections, [])
+
+
+def test_contradiction_zfs_budget(lot):
+    lot.rapports[2]["stdout"] = rapport(pool(guid="2"))
+    sections, diagnostics = _inventaire_zfs(budget=lot.budget)
+    assert {d["section"] for d in diagnostics if d["code"] == _CONFLIT} == {"zfs_pools", "zfs_vdevs"}
+    for nom in _SECTIONS[1:]:
+        assert all(liens(r)["pool_zfs"]["etat"] == "non_resolue" for r in sections[nom]["ressources"])

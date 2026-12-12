@@ -1,8 +1,12 @@
 """Échéances SMART testées avec une horloge et des opérations passives simulées."""
 
+from math import inf, nextafter
+
 import pytest
 
 from labpilot import stockage_processus as superviseur
+from labpilot.stockage_budget import BudgetStockage
+from labpilot.stockage_smart_budget import BudgetSmart, BudgetSmartEpuise, consultation_bornee
 from test_stockage_smart_collecte import (
     _ATA, _VERSION, ata, enveloppe, identite, interdire_acces_reels, lancer_collecte,
     rapport, simuler_commandes, trois_identites,
@@ -127,3 +131,66 @@ def test_analyse_de_version_comptee_dans_le_budget(simuler_commandes, lancer_col
     assert [arguments for _, arguments, _ in trace.appels] == [_VERSION]
     assert ata.appels == []
     _verrou_libre()
+
+
+def test_adaptateur_smart_fenetre_unique():
+    temps = [100]
+    racine = BudgetStockage.creer(horloge=lambda: temps[0])
+    budget = BudgetSmart(racine=racine)
+    assert budget.racine is racine and budget.horloge is racine.horloge
+    assert budget.echeance_locale == budget.echeance == 104
+    assert budget.echeance_commande() == 102
+    temps[0] = 103
+    assert budget.echeance_commande() == 103.8
+    assert budget.echeance_commande(identite_finale=True) == 103.6
+    temps[0] = 104
+    with pytest.raises(BudgetSmartEpuise, match="^budget_epuise$"):
+        budget.verifier()
+    assert racine.temps_restant() == 14
+
+
+def test_adaptateur_smart_compteur_partage():
+    racine = BudgetStockage.creer(capacite=7, horloge=lambda: 0)
+    racine.consommer(5)
+    budget = BudgetSmart(racine=racine)
+    with consultation_bornee(budget):
+        budget.racine.consommer(2)
+    assert racine.octets_consommes == 7
+    with pytest.raises(BudgetSmartEpuise, match="budget_global_volume_epuise"):
+        budget.echeance_commande()
+
+
+@pytest.mark.parametrize("fin", [1, 4])
+def test_adaptateur_smart_racine_prioritaire(fin):
+    temps = [0]
+    budget = BudgetSmart(racine=BudgetStockage(fin, capacite=0, horloge=lambda: temps[0]))
+    assert budget.echeance == fin and budget.echeance_locale == 4
+    temps[0] = fin
+    with pytest.raises(BudgetSmartEpuise, match="budget_global_temps_epuise"):
+        budget.verifier_acquisition()
+
+
+@pytest.mark.parametrize("ata,reserve,code", [
+    (False, 0.2, "reserve_nettoyage_insuffisante"), (True, 0.4, "budget_epuise"),
+])
+def test_adaptateur_smart_reserves(ata, reserve, code):
+    for fin in (nextafter(reserve, 0), reserve):
+        budget = BudgetSmart(racine=BudgetStockage(fin, horloge=lambda: 0))
+        with pytest.raises(BudgetSmartEpuise, match=code):
+            budget.echeance_commande(identite_finale=ata)
+    fin = nextafter(reserve, inf)
+    racine = BudgetStockage(fin, horloge=lambda: 0)
+    budget = BudgetSmart(racine=racine)
+    travail = budget.echeance_commande(identite_finale=ata)
+    assert 0 < travail == fin - reserve
+    assert min(travail, racine.echeance_unitaire(2, reserve=0.2)) == travail
+
+
+def test_adaptateur_smart_historique_et_horloge_unique():
+    horloge = lambda: 10
+    budget = BudgetSmart(12, horloge)
+    assert budget.racine is None and budget.echeance == 12
+    budget.verifier()
+    racine = BudgetStockage(12, horloge=horloge)
+    with pytest.raises(ValueError):
+        BudgetSmart(12, horloge, racine=racine)

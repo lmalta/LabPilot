@@ -44,6 +44,35 @@ LabPilot est un agent IA destiné à la supervision, à l'analyse et à l'automa
 - Ne jamais masquer un échec de test.
 - Ne jamais supprimer ou affaiblir un test uniquement pour obtenir un résultat positif.
 
+### Périmètre d'exécution des tests
+
+- Utiliser exclusivement les commandes de validation explicitement autorisées. Pour la référence TypeScript, utiliser `npm test`.
+- Ne jamais élargir automatiquement une suite ni sélectionner les tests compilés avec un motif générique susceptible d'inclure des suites non autorisées.
+- Analyser d'abord statiquement tout écart entre les nombres de tests attendus et affichés. Une différence de présentation n'autorise aucun test supplémentaire.
+- Obtenir une autorisation humaine préalable pour toute commande de validation complémentaire hors du périmètre approuvé.
+
+### Tests d'intégration et équipements réels
+
+- Vérifier les effets potentiels des tests avant leur exécution.
+- Obtenir une autorisation humaine explicite pour toute suite utilisant Ollama réel, Proxmox, Home Assistant, TrueNAS, PBS ou tout autre service ou équipement réel.
+- Cette règle couvre aussi les tests utilisant indirectement un véritable pont Python ou un catalogue d'outils capable de contacter des équipements. Un client LLM simulé ne garantit pas la simulation des outils.
+- Ne jamais considérer le sandbox comme un substitut à l'autorisation humaine.
+
+### Conservation des preuves de validation
+
+- Conserver les résultats, codes de sortie et diagnostics nécessaires à l'analyse des échecs. Ne jamais masquer, ignorer ou supprimer un échec.
+- Ne jamais utiliser de filtrage destructif susceptible de masquer les noms des tests en échec ou leurs erreurs. Une synthèse est permise si les preuves nécessaires restent disponibles.
+- Assainir les diagnostics avant restitution pour protéger les secrets et les données sensibles.
+
+### Gestion des incidents
+
+En cas d'exécution accidentelle hors périmètre, appliquer immédiatement les mesures suivantes.
+
+- Interrompre les opérations concernées dès la détection et informer immédiatement Louis.
+- Fournir la commande exécutée et identifier les actions et accès potentiels en distinguant faits établis, hypothèses et événements indéterminés.
+- Ne pas relancer une opération non autorisée pour reproduire l'incident.
+- Attendre la validation humaine avant de reprendre les opérations concernées.
+
 ## Sécurité
 
 - Appliquer le principe du moindre privilège.

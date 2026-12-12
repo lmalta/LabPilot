@@ -4,6 +4,7 @@ import subprocess
 import pytest
 
 from labpilot import stockage_blocs, stockage_local, stockage_processus
+from labpilot.stockage_budget import BudgetStockage
 
 
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
@@ -273,3 +274,123 @@ def test_sortie_vide_avec_avertissement_non_caracterise(simuler_processus_stocka
     section = resultat["sections"]["blocs"]
     assert resultat["statut"] == "indisponible"
     assert (section["etat"], section["couverture"], section["ressources"]) == ("inconnu", "inconnue", None)
+
+
+def _refus(budget, code):
+    sections, diagnostics, observations = stockage_blocs._observer_blocs(budget=budget, inclure_observations=True)
+    assert sections["blocs"] == {
+        "etat": "indisponible", "couverture": "inconnue", "ressources": None, "nombre_rejets": 0,
+    }
+    assert diagnostics == [{"section": "blocs", "code": code}]
+    assert observations == ()
+    assert not stockage_processus._VERROU_LSBLK.locked()
+
+
+@pytest.mark.parametrize("stderr", [b"", b"avertissement prive"])
+def test_racine_topologie_et_observations(monkeypatch, donnees_stockage, simuler_processus_stockage, stderr):
+    partition = donnees_stockage.bloc("sda1", "8:1", "part", pkname="sda")
+    disque = donnees_stockage.bloc(kname="sda", children=[partition])
+    sortie = json.dumps({"blockdevices": [disque]}).encode()
+    simuler_processus_stockage(sortie, stderr)
+    reference = stockage_blocs._observer_blocs(inclure_observations=True)
+    assert [b.maj_min for b in reference[2]] == ["8:0", "8:1"]
+    assert reference[2][0].kname == "sda" and reference[2][1].adosse
+    budget = BudgetStockage.creer(horloge=lambda: 42)
+    lancer = stockage_processus._executer_processus
+
+    def verifier(famille, executables, arguments, echeance, **options):
+        assert options["budget"] is budget and echeance == 44
+        assert stockage_processus._VERROU_LSBLK.locked()
+        return lancer(famille, executables, arguments, echeance, **options)
+
+    monkeypatch.setattr(stockage_processus, "_executer_processus", verifier)
+    for indices in (True, False):
+        _, appels, _ = simuler_processus_stockage(sortie, stderr)
+        if indices:
+            assert stockage_blocs._observer_blocs(budget=budget, inclure_observations=True) == reference
+        else:
+            assert stockage_blocs._inventaire_blocs(budget=budget) == reference[:2]
+        assert len(appels) == 1 and not stockage_processus._VERROU_LSBLK.locked()
+    assert budget.octets_consommes == 2 * (len(sortie) + len(stderr))
+
+
+@pytest.mark.parametrize("duree,capacite,code", [
+    (0, 100, "budget_global_temps_epuise"), (0.2, 100, "reserve_nettoyage_insuffisante"),
+    (18, 0, "budget_global_volume_epuise"),
+])
+def test_refus_sans_lancement(duree, capacite, code):
+    budget = BudgetStockage.creer(duree, capacite=capacite, horloge=lambda: 42)
+    _refus(budget, code)
+    assert budget.octets_consommes == 0
+
+
+@pytest.mark.parametrize("duree,attente,code", [
+    (1, 0.8, "budget_global_temps_epuise"), (18, 2, "delai_depasse"),
+])
+def test_delai_et_residuel(simuler_processus_stockage, duree, attente, code):
+    budget = BudgetStockage.creer(duree, horloge=lambda: 42)
+    enfant, appels, _ = simuler_processus_stockage(b"prive", bloque=True)
+    _refus(budget, code)
+    assert enfant.attentes == pytest.approx([attente, 0.2])
+    _refus(budget, "processus_lsblk_residuel")
+    assert len(appels) == 1 and budget.octets_consommes == 5
+
+
+@pytest.mark.parametrize("suffixe", [b"", b"prive"])
+def test_limite_exacte_ou_rapport_tronque(simuler_processus_stockage, suffixe):
+    sortie = b'{"blockdevices":[]}'
+    budget = BudgetStockage.creer(capacite=len(sortie) + 1, horloge=lambda: 42)
+    budget.consommer(1)
+    enfant, appels, lectures = simuler_processus_stockage(sortie + suffixe, b"prive")
+    _refus(budget, "budget_global_volume_epuise")
+    _refus(budget, "budget_global_volume_epuise")
+    assert budget.octets_restants == 0 and lectures == {10: [len(sortie)]}
+    assert len(appels) == 1 and enfant.stdout.ferme and enfant.stderr.ferme
+
+
+@pytest.mark.parametrize("stdout,stderr,retour,code", [
+    (b"prive", b"", 0, "structure_invalide"),
+    (b'{"blockdevices":[],"blockdevices":[]}', b"", 0, "structure_invalide"),
+    (b"prive", b"lsblk: prive: Permission denied", 1, "permissions_insuffisantes"),
+    (b"", b"lsblk: unknown column prive", 1, "format_non_supporte"),
+    (b"prive", b"erreur privee", 1, "echec_commande"),
+])
+def test_debit_des_rejets(simuler_processus_stockage, stdout, stderr, retour, code):
+    budget = BudgetStockage.creer(horloge=lambda: 42)
+    simuler_processus_stockage(stdout, stderr, retour)
+    _refus(budget, code)
+    assert budget.octets_consommes == len(stdout) + len(stderr)
+
+
+@pytest.mark.parametrize("phase", ["lecture", "nettoyage"])
+def test_expiration_et_conservation(monkeypatch, simuler_processus_stockage, donnees_stockage, phase):
+    instant = 42
+    budget = BudgetStockage.creer(1, horloge=lambda: instant)
+    sortie = json.dumps({"blockdevices": [donnees_stockage.bloc()]}).encode()
+    _, appels, _ = simuler_processus_stockage(sortie)
+    cible, nom = (stockage_processus.os, "read") if phase == "lecture" else (stockage_processus, "_nettoyer_processus")
+    operation = getattr(cible, nom)
+
+    def expirer(*args):
+        nonlocal instant
+        resultat = operation(*args)
+        instant = 44
+        return resultat
+
+    monkeypatch.setattr(cible, nom, expirer)
+    if phase == "lecture":
+        _refus(budget, "budget_global_temps_epuise")
+    else:
+        sections, diagnostics, indices = stockage_blocs._observer_blocs(budget=budget, inclure_observations=True)
+        assert sections["blocs"]["couverture"] == "complete" and not diagnostics
+        assert len(sections["blocs"]["ressources"]) == len(indices) == 1
+    _refus(budget, "budget_global_temps_epuise")
+    assert budget.octets_consommes == len(sortie) and len(appels) == 1
+
+
+def test_verrou_occupe_avec_budget():
+    budget = BudgetStockage.creer(horloge=lambda: 42)
+    with stockage_processus._VERROU_LSBLK:
+        assert stockage_blocs._collecter_lsblk(budget=budget) == (None, "collecte_lsblk_en_cours")
+        assert stockage_processus._VERROU_LSBLK.locked()
+    assert budget.octets_consommes == 0

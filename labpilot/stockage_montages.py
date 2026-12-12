@@ -9,6 +9,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from .json_strict import refuser_constante
 from .stockage_blocs import _IDENTIFIANT, _identifiant_bloc, _nom
+from .stockage_budget import BudgetStockage, _fin, _instant, _somme_inferieure
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection, RegleTaux
 from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information
 from .stockage_processus import (
@@ -68,15 +69,17 @@ _SYSTEME_FICHIERS = ProfilRessource(
 )
 
 
-def _collecter_findmnt():
+def _collecter_findmnt(*, budget: BudgetStockage | None = None):
     if not _VERROU_FINDMNT.acquire(blocking=False):
         return None, "collecte_findmnt_en_cours"
     try:
         if not _famille_disponible("findmnt"):
             return None, "processus_findmnt_residuel"
-        return _executer_inventaire(
+        lignes, code = _executer_inventaire(
             "findmnt", _EXECUTABLES_FINDMNT, _ARGUMENTS_FINDMNT, b"findmnt:", "filesystems", "avertissement_findmnt",
+            budget=budget,
         )
+        return lignes, "processus_findmnt_residuel" if code == "processus_residuel" else code
     finally:
         _VERROU_FINDMNT.release()
 
@@ -171,11 +174,17 @@ except (OSError, ValueError):
 '''
 
 
-def _mesurer_montage(montage, echeance):
+def _mesurer_montage(montage, echeance, *, budget: BudgetStockage | None = None):
     arguments = ("-I", "-S", "-c", _SONDE_FSTATVFS, *(
         montage[champ] for champ in ("id", "parent", "appareil", "racine", "cible", "type_fs")
     ))
-    stdout, stderr, retour, code = _executer_processus("fstatvfs", (sys.executable,), arguments, echeance, 4096)
+    stdout, stderr, retour, code = _executer_processus(
+        "fstatvfs", (sys.executable,), arguments, echeance, 4096, budget=budget,
+    )
+    if code in {"budget_global_temps_epuise", "budget_global_volume_epuise", "reserve_nettoyage_insuffisante"}:
+        return None, code
+    if code == "processus_residuel":
+        return None, "mesure_processus_residuel"
     if code == "delai_depasse":
         return None, "mesure_delai_depasse"
     if code == "permissions_insuffisantes" or retour == 4:
@@ -349,7 +358,23 @@ def _normaliser_mesure(compteurs):
     return valeurs, erreurs
 
 
-def _mesures_systemes(groupes):
+def _refus_mesure(budget, fin_locale, debut):
+    """Comparer les limites originales. À égalité la racine prime."""
+    globale = budget.echeance <= fin_locale
+    reste = _somme_inferieure(min(budget.echeance, fin_locale), -debut)
+    temps = "budget_global_temps_epuise" if globale else "mesure_budget_epuise"
+    if reste <= 0:
+        return temps
+    if not budget.octets_restants:
+        return "budget_global_volume_epuise"
+    if reste <= _DELAI_NETTOYAGE:
+        return "reserve_nettoyage_insuffisante" if globale else "mesure_reserve_insuffisante"
+    if reste < _DELAI_MESURE + _DELAI_NETTOYAGE:
+        return temps
+    return None
+
+
+def _mesures_systemes(groupes, *, budget: BudgetStockage | None = None):
     candidats = [(cle, min(groupe["candidats"], key=lambda m: (m["racine"] != "/", int(m["id"]))))
                  for cle, groupe in sorted(groupes.items()) if groupe["candidats"]]
     mesures = {}
@@ -358,12 +383,22 @@ def _mesures_systemes(groupes):
     if not _VERROU_MESURES.acquire(blocking=False):
         return dict.fromkeys((cle for cle, _ in candidats), (None, "mesures_en_cours"))
     try:
-        budget = time.monotonic() + _BUDGET_MESURES
+        horloge = time.monotonic if budget is None else budget.horloge
+        fin_locale = horloge() + _BUDGET_MESURES if budget is None else _fin(_instant(horloge()), _BUDGET_MESURES)
         for index, (cle, montage) in enumerate(candidats):
-            debut = time.monotonic()
+            if budget is None:
+                debut = horloge()
             if not _famille_disponible("fstatvfs"):
                 code = "mesure_processus_residuel"
-            elif index >= _MAX_MESURES or budget - debut < _DELAI_MESURE + _DELAI_NETTOYAGE:
+            elif index >= _MAX_MESURES:
+                code = "mesure_budget_epuise"
+            elif budget is not None:
+                debut = _instant(horloge())
+                code = _refus_mesure(budget, fin_locale, debut)
+                if code is None:
+                    mesures[cle] = _mesurer_montage(montage, _fin(debut, _DELAI_MESURE), budget=budget)
+                    continue
+            elif fin_locale - debut < _DELAI_MESURE + _DELAI_NETTOYAGE:
                 code = "mesure_budget_epuise"
             else:
                 mesures[cle] = _mesurer_montage(montage, debut + _DELAI_MESURE)
@@ -422,8 +457,9 @@ def _ressource_fs(groupe, resultat_mesure):
     }, erreurs
 
 
-def _inventaire_montages(blocs):
-    lignes, diagnostic = _collecter_findmnt()
+def _inventaire_montages(blocs, *, budget: BudgetStockage | None = None):
+    """Les causes internes de budget devront être traduites avant projection publique."""
+    lignes, diagnostic = _collecter_findmnt() if budget is None else _collecter_findmnt(budget=budget)
     noms_sections = ("montages", "systemes_fichiers")
     diagnostics = [{"section": nom, "code": diagnostic} for nom in noms_sections] if diagnostic else []
     if lignes is None:
@@ -438,7 +474,7 @@ def _inventaire_montages(blocs):
         # Un inventaire incomplet peut masquer un montage intermédiaire.
         for groupe in groupes.values():
             groupe["candidats"].clear()
-    mesures = _mesures_systemes(groupes)
+    mesures = _mesures_systemes(groupes, budget=budget)
     ressources_montages = []
     ressources_fs = []
     origine = {**_ANCRAGE, "methode": "findmnt"}

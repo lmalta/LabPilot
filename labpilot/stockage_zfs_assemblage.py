@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from . import stockage_processus, stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie
+from .stockage_budget import BudgetStockage
 from .stockage_contrats import RegleDiagnostic
 from .stockage_linux_commun import _information
 from .stockage_zfs import _LIEN_POOL
@@ -81,12 +82,15 @@ def _rapprocher_pools(pools, datasets, vdevs, diagnostics):
         _ajouter_lien_pool(ressource, cible, guid, stockage_zfs_topologie._ORIGINE)
 
 
-def _collecter_rapports_sous_verrou():
+def _collecter_rapports_sous_verrou(*, budget: BudgetStockage | None = None):
+    if budget is not None:
+        return tuple(collecteur._collecter_sous_verrou(budget=budget) for collecteur in _COLLECTEURS), None
     return tuple(collecteur._collecter_sous_verrou() for collecteur in _COLLECTEURS), None
 
 
-def _inventaire_zfs():
-    rapports, code = stockage_processus._collecter_zfs(_collecter_rapports_sous_verrou)
+def _inventaire_zfs(*, budget: BudgetStockage | None = None):
+    """Les causes internes du budget restent à traduire avant projection publique."""
+    rapports, code = stockage_processus._collecter_zfs(_collecter_rapports_sous_verrou, budget=budget)
     if rapports is None:
         rapports = ((None, code),) * len(_COLLECTEURS)
 

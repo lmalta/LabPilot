@@ -7,6 +7,7 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from .json_strict import refuser_constante
+from .stockage_budget import BudgetStockage, _instant, _somme_inferieure
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection, RegleTaux
 from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information
 from .stockage_processus import _DELAI, _REPERTOIRES_SYSTEME, _VERROU_LVM, _executer_processus, _famille_disponible, _objet_json
@@ -73,10 +74,14 @@ def _profil_ressource_lvm(genre):
     )
 
 
-def _lire_rapport_lvm(genre):
+def _lire_rapport_lvm(genre, *, budget: BudgetStockage | None = None):
     commande, arguments = _COMMANDES_LVM[genre]
     executables = tuple(f"{repertoire}/{commande}" for repertoire in _REPERTOIRES_SYSTEME)
-    stdout, stderr, retour, code = _executer_processus("lvm", executables, arguments, time.monotonic() + _DELAI)
+    if budget is None:
+        stdout, stderr, retour, code = _executer_processus("lvm", executables, arguments, time.monotonic() + _DELAI)
+    else:
+        echeance = _somme_inferieure(_instant(budget.horloge()), _DELAI)
+        stdout, stderr, retour, code = _executer_processus("lvm", executables, arguments, echeance, budget=budget)
     if code:
         return None, code
     permission = bool(re.search(rb"(?:Permission denied|Operation not permitted)\s*(?:$|\n)", stderr))
@@ -102,13 +107,19 @@ def _lire_rapport_lvm(genre):
     return lignes, diagnostic
 
 
-def _rapports_lvm():
+def _rapports_lvm(*, budget: BudgetStockage | None = None):
     if not _VERROU_LVM.acquire(blocking=False):
         return dict.fromkeys(_COMMANDES_LVM, (None, "collecte_lvm_en_cours"))
     try:
         rapports = {}
         for genre in _COMMANDES_LVM:
-            rapports[genre] = _lire_rapport_lvm(genre) if _famille_disponible("lvm") else (None, "processus_lvm_residuel")
+            if budget is not None:
+                # Sous le même verrou, le lanceur vérifie le résiduel puis la racine à chaque commande.
+                rapports[genre] = _lire_rapport_lvm(genre, budget=budget)
+            elif _famille_disponible("lvm"):
+                rapports[genre] = _lire_rapport_lvm(genre)
+            else:
+                rapports[genre] = None, "processus_lvm_residuel"
         return rapports
     finally:
         _VERROU_LVM.release()
@@ -446,8 +457,9 @@ def _verifier_liens_lv(relations, origine):
         relations[identifiant] = liens, incomplete
 
 
-def _inventaire_lvm(blocs):
-    rapports = _rapports_lvm()
+def _inventaire_lvm(blocs, *, budget: BudgetStockage | None = None):
+    """Les causes internes du lanceur avec budget restent à traduire avant projection publique."""
+    rapports = _rapports_lvm() if budget is None else _rapports_lvm(budget=budget)
     index = {genre: _indexer_lvm(genre, lignes or []) for genre, (lignes, _) in rapports.items()}
     volumes = index["lv"][0]
     groupes = index["vg"][0]

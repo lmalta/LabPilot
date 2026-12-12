@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 from . import stockage_processus
 from .json_strict import lire_flottant_fini, refuser_constante
+from .stockage_budget import BudgetStockage
 from .stockage_contrats import FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection
 from .stockage_linux_commun import _ANCRAGE, _INACTIF, _identite_locale, _information
 from .stockage_zfs import (
@@ -106,12 +107,14 @@ class _Vdev:
     reserve: bool
 
 
-def _collecter_topologie_zfs():
-    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+def _collecter_topologie_zfs(*, budget: BudgetStockage | None = None):
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou, budget=budget)
 
 
-def _collecter_sous_verrou():
-    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
+def _collecter_sous_verrou(*, budget: BudgetStockage | None = None):
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(
+        _EXECUTABLES, _ARGUMENTS, budget=budget,
+    )
     if code:
         return None, code
     permission = re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I)
@@ -291,8 +294,8 @@ def _ressource_vdev(identifiant, vdev, index):
     }
 
 
-def _inventaire_topologie_zfs():
-    sections, diagnostics, _ = _projeter_rapport(*_collecter_topologie_zfs())
+def _inventaire_topologie_zfs(*, budget: BudgetStockage | None = None):
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_topologie_zfs(budget=budget))
     return sections, diagnostics
 
 

@@ -4,6 +4,7 @@ import re
 from collections import Counter, defaultdict
 
 from . import stockage_processus
+from .stockage_budget import BudgetStockage
 from .stockage_contrats import (
     CAPACITE_MAX,
     FormatIdentifiant,
@@ -101,12 +102,14 @@ _DIAGNOSTICS = {
     )},
 }
 
-def _collecter_pools_zfs():
-    return stockage_processus._collecter_zfs(_collecter_sous_verrou)
+def _collecter_pools_zfs(*, budget: BudgetStockage | None = None):
+    return stockage_processus._collecter_zfs(_collecter_sous_verrou, budget=budget)
 
 
-def _collecter_sous_verrou():
-    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(_EXECUTABLES, _ARGUMENTS)
+def _collecter_sous_verrou(*, budget: BudgetStockage | None = None):
+    stdout, stderr, retour, code = stockage_processus._executer_zfs_sous_verrou(
+        _EXECUTABLES, _ARGUMENTS, budget=budget,
+    )
     if code:
         return None, code
     permission = bool(re.search(rb"(?:permission denied|operation not permitted)[.!]?[ \t]*(?:\n|$)", stderr, re.I))
@@ -214,8 +217,8 @@ def _ressource_pool(guid, colonnes):
     }, diagnostics
 
 
-def _inventaire_pools_zfs():
-    sections, diagnostics, _ = _projeter_rapport(*_collecter_pools_zfs())
+def _inventaire_pools_zfs(*, budget: BudgetStockage | None = None):
+    sections, diagnostics, _ = _projeter_rapport(*_collecter_pools_zfs(budget=budget))
     return sections, diagnostics
 
 

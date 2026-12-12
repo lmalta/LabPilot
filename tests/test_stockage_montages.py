@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import os
 import signal
 import stat
@@ -7,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from labpilot import stockage_montages
+from labpilot import stockage_montages, stockage_processus
+from labpilot.stockage_budget import BudgetStockage
 
 
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
@@ -289,3 +291,236 @@ def test_cycle_des_parents_exclut_la_mesure(simuler_montages_stockage, donnees_s
     for ressource in donnees_stockage.index_section(resultat, "montages").values():
         parent = next(relation for relation in donnees_stockage.liens(ressource) if relation["type"] == "parent_montage")
         assert parent["etat"] == "non_resolue"
+
+
+_RAPPORT = json.dumps(compteurs_fs()).encode()
+
+
+def _vue(nombre=1):
+    lignes, blocs = [], {}
+    for i in range(nombre):
+        nom, appareil = f"sd{i}", f"8:{i}"
+        lignes.append(montage(42 + i, appareil=appareil, cible=f"/m{i}" if i else "/", source=f"/dev/{nom}"))
+        blocs[appareil] = {"identite": {"identifiant_natif": appareil}, "attributs": {"nom": {"valeur": nom}}}
+    return blocs, json.dumps({"filesystems": lignes}).encode()
+
+
+@pytest.fixture
+def simulation(monkeypatch, simuler_processus_stockage):
+    trace = SimpleNamespace(instant=0.0, appels=[], enfants=[], lectures=[], apres={}, pendant={})
+    trace.horloge = lambda: trace.instant
+    trace.budget = BudgetStockage.creer(horloge=trace.horloge)
+    lancer = stockage_processus._executer_processus
+    nettoyer = stockage_processus._nettoyer_processus
+
+    def executer(famille, chemins, arguments, echeance, *args, **options):
+        assert options.get("budget") is trace.budget
+        assert echeance == pytest.approx(trace.instant + (2 if famille == "findmnt" else 0.5))
+        indice = len(trace.appels)
+        enfant, appels, lectures = simuler_processus_stockage(**trace.rapports[indice])
+        if indice in trace.pendant:
+            lire = stockage_processus.os.read
+
+            def avancer(fd, taille):
+                bloc = lire(fd, taille)
+                trace.instant = trace.pendant[indice]
+                return bloc
+
+            monkeypatch.setattr(stockage_processus.os, "read", avancer)
+        resultat = lancer(famille, chemins, arguments, echeance, *args, **options)
+        if appels:
+            trace.appels.append(famille)
+            trace.enfants.append(enfant)
+            trace.lectures.append(lectures)
+        else:
+            assert not lectures and not enfant.attentes
+        return resultat
+
+    def terminer(enfant, termine):
+        residuel = nettoyer(enfant, termine)
+        trace.instant = trace.apres.get(len(trace.appels), trace.instant)
+        return residuel
+
+    monkeypatch.setattr(stockage_processus, "_nettoyer_processus", terminer)
+    monkeypatch.setattr(stockage_processus, "_executer_processus", executer)
+    monkeypatch.setattr(stockage_montages, "_executer_processus", executer)
+    monkeypatch.setattr(stockage_montages, "time", SimpleNamespace(monotonic=trace.horloge))
+    return trace
+
+
+def _observer(trace, blocs, *rapports):
+    trace.rapports = [r if isinstance(r, dict) else {"stdout": r} for r in rapports]
+    sections, diagnostics = stockage_montages._inventaire_montages(blocs, budget=trace.budget)
+    assert not stockage_processus._VERROU_FINDMNT.locked() and not stockage_processus._VERROU_MESURES.locked()
+    assert all(p.stdout.ferme and p.stderr.ferme for p in trace.enfants)
+    return sections, diagnostics
+
+
+@pytest.mark.parametrize("duree,volume,sortie,code", [
+    (0, 100, b"", "budget_global_temps_epuise"), (0.2, 100, b"", "reserve_nettoyage_insuffisante"),
+    (18, 0, b"", "budget_global_volume_epuise"), (18, 2, b"{}", "budget_global_volume_epuise"),
+    (18, 100, b"prive", "structure_invalide"),
+])
+def test_findmnt_indisponible(simulation, duree, volume, sortie, code):
+    simulation.budget = BudgetStockage.creer(duree, capacite=volume, horloge=simulation.horloge)
+    sections, diagnostics = _observer(simulation, {}, sortie)
+    assert diagnostics == [{"section": nom, "code": code} for nom in ("montages", "systemes_fichiers")]
+    assert all(s["etat"] == "indisponible" and s["ressources"] is None and s["couverture"] == "inconnue"
+               for s in sections.values())
+    assert len(simulation.appels) == bool(sortie)
+    assert simulation.budget.octets_consommes == len(sortie)
+
+
+@pytest.mark.parametrize("duree,admis", [
+    (math.nextafter(0.7, 0), False), (0.7, True), (math.nextafter(0.7, math.inf), True),
+])
+def test_frontiere_sonde(simulation, duree, admis):
+    blocs, table = _vue()
+    simulation.budget = BudgetStockage.creer(duree, horloge=simulation.horloge)
+    sections, diagnostics = _observer(simulation, blocs, table, _RAPPORT)
+    assert sections["montages"]["couverture"] == "complete"
+    if admis:
+        assert not diagnostics and simulation.enfants[1].attentes == pytest.approx([0.5])
+    else:
+        assert simulation.appels == ["findmnt"] and diagnostics[0]["code"] == "budget_global_temps_epuise"
+
+
+@pytest.mark.parametrize("duree,fin,code", [
+    (18, 3.1, "mesure_budget_epuise"), (18, 2.9, "mesure_reserve_insuffisante"),
+    (18, 2.5, "mesure_budget_epuise"), (3, 2.9, "reserve_nettoyage_insuffisante"),
+    (3, 3.1, "budget_global_temps_epuise"), (2, 1.9, "reserve_nettoyage_insuffisante"),
+    (2, 2.1, "budget_global_temps_epuise"),
+])
+def test_mesures_conservees(simulation, duree, fin, code):
+    blocs, table = _vue(3)
+    simulation.budget = BudgetStockage.creer(duree, horloge=simulation.horloge)
+    simulation.apres[2] = fin
+    sections, diagnostics = _observer(simulation, blocs, table, _RAPPORT, _RAPPORT)
+    assert len(sections["montages"]["ressources"]) == 3
+    a, b, c = sections["systemes_fichiers"]["ressources"]
+    for fs in (a, b):
+        total = fs["capacites"]["capacite_totale_octets"]
+        assert total["valeur"] == 409600 and total["provenance"]["methode"] == "fstatvfs"
+        assert fs["metriques"]["inodes_totaux"]["valeur"] == 1000
+    assert diagnostics == [{"section": "systemes_fichiers", "code": code, "ressource": c["identite"]}]
+    assert all(info == {"etat": "indisponible", "valeur": None}
+               for groupe in ("capacites", "metriques") for info in c[groupe].values())
+    assert simulation.budget.octets_consommes == len(table) + 2 * len(_RAPPORT)
+    if duree == 18:
+        simulation.rapports.append({"stdout": b'{"filesystems":[]}'})
+        assert stockage_montages._collecter_findmnt(budget=simulation.budget) == ([], None)
+
+
+@pytest.mark.parametrize("reste,sortie,erreur,code", [
+    (0, b"", b"", "budget_global_volume_epuise"),
+    (4, b"prive", b"", "budget_global_volume_epuise"),
+    (4096, _RAPPORT.ljust(4096), b"", "budget_global_volume_epuise"),
+    (4097, _RAPPORT.ljust(4096), b"", None),
+    (4097, b"x" * 4096, b"prive", "mesure_echec"),
+    (5000, b"prive", b"erreur", "mesure_echec"),
+])
+def test_volume_partage(simulation, reste, sortie, erreur, code):
+    blocs, table = _vue()
+    simulation.budget = BudgetStockage.creer(capacite=1 + len(table) + reste, horloge=simulation.horloge)
+    simulation.budget.consommer(1)
+    sections, diagnostics = _observer(simulation, blocs, table, {"stdout": sortie, "stderr": erreur})
+    acquis = min(reste, len(sortie) + len(erreur), 4097)
+    assert simulation.budget.octets_consommes == 1 + len(table) + acquis
+    if reste == 0:
+        assert diagnostics == [{"section": nom, "code": code} for nom in ("montages", "systemes_fichiers")]
+        assert sections["montages"]["ressources"] is None and simulation.appels == ["findmnt"]
+    else:
+        assert [d["code"] for d in diagnostics] == ([code] if code else [])
+    assert "prive" not in repr(diagnostics)
+    if reste in (4, 4096):
+        assert simulation.lectures[1] == {10: [reste]}
+
+
+def test_volume_epuise_entre_sondes(simulation):
+    blocs, table = _vue(3)
+    capacite = len(table) + len(_RAPPORT) + 4097
+    simulation.budget = BudgetStockage.creer(capacite=capacite, horloge=simulation.horloge)
+    sections, diagnostics = _observer(simulation, blocs, table, _RAPPORT, b"x" * 4098)
+    assert simulation.appels == ["findmnt", "fstatvfs", "fstatvfs"]
+    assert simulation.budget.octets_restants == 0
+    assert [d["code"] for d in diagnostics] == ["mesure_echec", "budget_global_volume_epuise"]
+    assert sections["systemes_fichiers"]["ressources"][0]["metriques"]["inodes_totaux"]["valeur"] == 1000
+
+
+def test_findmnt_termine_avant_expiration(simulation):
+    blocs, table = _vue()
+    simulation.apres[0] = 19
+    sections, diagnostics = _observer(simulation, blocs, table)
+    assert simulation.appels == ["findmnt"] and sections["montages"]["ressources"]
+    fs, = sections["systemes_fichiers"]["ressources"]
+    assert fs["metriques"]["inodes_totaux"] == {"etat": "indisponible", "valeur": None}
+    assert diagnostics[0]["code"] == "budget_global_temps_epuise"
+
+
+def test_expiration_pendant_lecture_sonde(simulation):
+    blocs, table = _vue()
+    simulation.pendant[1] = 0.5
+    sections, diagnostics = _observer(simulation, blocs, table, _RAPPORT)
+    assert diagnostics[0]["code"] == "mesure_delai_depasse"
+    assert simulation.budget.octets_consommes == len(table) + len(_RAPPORT)
+    assert sections["systemes_fichiers"]["ressources"][0]["metriques"]["inodes_totaux"]["valeur"] is None
+    assert simulation.enfants[1].attentes == [0.2]
+
+
+def test_quota_et_identite_avec_sans_budget(simulation, monkeypatch):
+    blocs, table = _vue(13)
+    resultat = _observer(simulation, blocs, table, *([_RAPPORT] * 12))
+    assert simulation.appels == ["findmnt"] + ["fstatvfs"] * 12
+    assert [d["code"] for d in resultat[1]] == ["mesure_budget_epuise"]
+    simulation.budget = None
+    monkeypatch.setattr(stockage_processus, "time", SimpleNamespace(monotonic=simulation.horloge))
+    simulation.appels.clear()
+    assert _observer(simulation, blocs, table, *([_RAPPORT] * 12)) == resultat
+
+
+@pytest.mark.parametrize("genre", ["nfs", "fuse", "autofs", "tmpfs"])
+def test_exclusions_avec_budget(simulation, genre):
+    table = json.dumps({"filesystems": [montage(type_fs=genre, source="prive:/partage")]}).encode()
+    resultat = _observer(simulation, {}, table)
+    assert simulation.appels == ["findmnt"] and "prive" not in repr(resultat)
+
+
+@pytest.mark.parametrize("famille", ["findmnt", "fstatvfs"])
+def test_verrous_et_residuels_avec_budget(simulation, famille):
+    blocs, table = _vue()
+    inventaire = famille == "findmnt"
+    verrou = stockage_processus._VERROU_FINDMNT if inventaire else stockage_processus._VERROU_MESURES
+    with verrou:
+        if inventaire:
+            _, diagnostics = stockage_montages._inventaire_montages(blocs, budget=simulation.budget)
+            assert diagnostics[0]["code"] == "collecte_findmnt_en_cours"
+        else:
+            groupes = {"a": {"candidats": [{"racine": "/", "id": "42"}]}}
+            assert stockage_montages._mesures_systemes(groupes, budget=simulation.budget)["a"][1] == "mesures_en_cours"
+    bloque = {"bloque": True, "delai_flux": True}
+    rapports = [bloque] if inventaire else [table, bloque]
+    _observer(simulation, blocs, *rapports)
+    assert stockage_processus._PROCESSUS_RESIDUELS[famille] is simulation.enfants[-1]
+    simulation.appels.clear()
+    _, diagnostics = _observer(simulation, blocs, table)
+    assert diagnostics[0]["code"] == ("processus_findmnt_residuel" if inventaire else "mesure_processus_residuel")
+
+
+def test_avertissement_findmnt_interdit_la_sonde(simulation):
+    blocs, table = _vue()
+    sections, diagnostics = _observer(simulation, blocs, {"stdout": table, "stderr": b"prive"})
+    assert simulation.budget.octets_consommes == len(table) + 5
+    assert simulation.appels == ["findmnt"] and "prive" not in repr(diagnostics)
+    assert sections["montages"]["couverture"] == "inconnue"
+    assert "avertissement_findmnt" in {d["code"] for d in diagnostics}
+
+
+@pytest.mark.parametrize("instant,admis", [
+    (math.nextafter(2.3, 0), True), (2.3, True), (math.nextafter(2.3, math.inf), False),
+])
+def test_frontiere_locale(simulation, instant, admis):
+    blocs, table = _vue(2)
+    simulation.apres[1] = instant
+    _, diagnostics = _observer(simulation, blocs, table, _RAPPORT, _RAPPORT)
+    assert simulation.appels.count("fstatvfs") == (2 if admis else 1)
+    assert [d["code"] for d in diagnostics] == ([] if admis else ["mesure_budget_epuise"])

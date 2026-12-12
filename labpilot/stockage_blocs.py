@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
+from .stockage_budget import BudgetStockage
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource
 from .stockage_contrats import RegleChamp, RegleDiagnostic, RegleRelation, RegleSection
 from .stockage_linux_commun import BlocObserve, _ANCRAGE, _INACTIF, _information
@@ -59,15 +60,17 @@ _DIAGNOSTICS = {
 }
 
 
-def _collecter_lsblk():
+def _collecter_lsblk(*, budget: BudgetStockage | None = None):
     if not _VERROU_LSBLK.acquire(blocking=False):
         return None, "collecte_lsblk_en_cours"
     try:
         if not _famille_disponible("lsblk"):
             return None, "processus_lsblk_residuel"
-        return _executer_inventaire(
+        lignes, code = _executer_inventaire(
             "lsblk", _EXECUTABLES, _ARGUMENTS, b"lsblk:", "blockdevices", "avertissement_lsblk",
+            budget=budget,
         )
+        return lignes, "processus_lsblk_residuel" if code == "processus_residuel" else code
     finally:
         _VERROU_LSBLK.release()
 
@@ -255,8 +258,8 @@ def _ressource(identifiant, blocs, parents, non_resolus, relations_incertaines):
     }
 
 
-def _inventaire_blocs():
-    sections, diagnostics, _ = _observer_blocs()
+def _inventaire_blocs(*, budget: BudgetStockage | None = None):
+    sections, diagnostics, _ = _observer_blocs(budget=budget)
     return sections, diagnostics
 
 
@@ -278,8 +281,9 @@ def _observations_internes(occurrences, blocs, parents, non_resolus, incertains,
     )
 
 
-def _observer_blocs(*, inclure_observations=False):
-    lignes, diagnostic = _collecter_lsblk()
+def _observer_blocs(*, inclure_observations=False, budget: BudgetStockage | None = None):
+    """Avec la racine Linux, conserver les codes de budget pour traduction avant projection publique."""
+    lignes, diagnostic = _collecter_lsblk() if budget is None else _collecter_lsblk(budget=budget)
     observations = ()
     codes = {diagnostic} if diagnostic else set()
     diagnostics_ressources = []
