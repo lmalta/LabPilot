@@ -15,6 +15,10 @@ from time import monotonic
 _CAPACITE = 8 * 1024 * 1024
 
 
+class AcquisitionInterdite(RuntimeError):
+    """Violation terminale pour toute la collecte."""
+
+
 class TempsEpuise(Exception):
     """L'échéance de travail est atteinte."""
 
@@ -71,6 +75,8 @@ def _octets(nombre):
 class _Compteur:
     capacite: int
     consommes: int = field(default=0, init=False)
+    interdit: bool = field(default=False, init=False)
+    fiable: bool = field(default=True, init=False)
 
     def debiter(self, nombre):
         total = self.consommes + _octets(nombre)
@@ -111,11 +117,26 @@ class BudgetStockage:
         object.__setattr__(vue, "echeance", min(self.echeance, fin))
         return vue
 
+    def signaler_violation(self, *, volume_inconnu: bool) -> None:
+        """Toutes les vues partagent l'arrêt et une éventuelle perte de fiabilité."""
+        object.__setattr__(self._compteur, "interdit", True)
+        if volume_inconnu:
+            object.__setattr__(self._compteur, "fiable", False)
+
+    @property
+    def compteur_fiable(self) -> bool:
+        return self._compteur.fiable
+
+    def verifier_integrite(self) -> None:
+        if self._compteur.interdit:
+            raise AcquisitionInterdite("Acquisitions définitivement interdites.")
+
     def verifier(self) -> None:
         """Autorise une nouvelle acquisition si le temps puis le volume le permettent."""
         self._verifier_acquisition(_instant(self.horloge()))
 
     def _verifier_acquisition(self, maintenant):
+        self.verifier_integrite()
         if maintenant >= self.echeance:
             raise TempsEpuise()
         if self.octets_restants == 0:
@@ -140,6 +161,8 @@ class BudgetStockage:
 
     @property
     def octets_consommes(self) -> int:
+        if not self.compteur_fiable:
+            raise AcquisitionInterdite("Volume acquis inconnu.")
         return self._compteur.consommes
 
     @property
@@ -148,6 +171,7 @@ class BudgetStockage:
 
     def limite_lecture(self, taille) -> int:
         """Dimensionne sans autorisation temporelle ni débit. Zéro interdit la lecture."""
+        self.verifier_integrite()
         return min(_octets(taille), self.octets_restants)
 
     def consommer(self, nombre) -> None:

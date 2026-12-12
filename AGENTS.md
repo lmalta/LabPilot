@@ -26,6 +26,15 @@ LabPilot est un agent IA destiné à la supervision, à l'analyse et à l'automa
 - Ne pas effectuer de refactorisation hors du périmètre demandé.
 - Ne pas ajouter de dépendance sans justification et validation.
 
+### Concision des échanges et maîtrise des tokens
+
+- Ne pas répéter l'analyse architecturale déjà validée.
+- Fournir une synthèse technique concise.
+- Ne pas répéter les décisions, contraintes et résultats précédemment validés.
+- Concentrer les rapports sur les modifications réalisées, les résultats des tests, les anomalies, les risques et les nouvelles décisions nécessitant une validation humaine.
+- Ne pas sacrifier la rigueur technique, les contrôles de sécurité ou la qualité des tests au profit de la concision.
+- Fournir les diffs nécessaires à la revue humaine sans commentaire redondant.
+
 ## Gestion Git
 
 - Ne jamais modifier directement la branche `main`.

@@ -7,7 +7,7 @@ from sys import float_info
 
 import pytest
 
-from labpilot.stockage_budget import BudgetStockage, ReserveInsuffisante, TempsEpuise, VolumeEpuise
+from labpilot.stockage_budget import AcquisitionInterdite, BudgetStockage, ReserveInsuffisante, TempsEpuise, VolumeEpuise
 
 
 class Horloge:
@@ -303,3 +303,25 @@ def test_dimensionnement_ne_vaut_pas_admission(horloge, budget):
     assert budget.limite_lecture(4) == 4
     with pytest.raises(TempsEpuise):
         budget.verifier()
+
+
+def test_violation_irreversible_partagee(horloge):
+    racine = BudgetStockage.creer(horloge=horloge)
+    racine.consommer(7)
+    vue = racine.secondaire(3)
+    vue.secondaire(1).signaler_violation(volume_inconnu=False)
+    horloge.instant = 120
+    for budget in (racine, vue, racine.secondaire(2)):
+        assert budget.compteur_fiable and budget.octets_consommes == 7
+        with pytest.raises(AcquisitionInterdite):
+            budget.verifier()
+        with pytest.raises(AcquisitionInterdite):
+            budget.echeance_unitaire(1)
+        with pytest.raises(AcquisitionInterdite):
+            budget.limite_lecture(1)
+    racine.signaler_violation(volume_inconnu=True)
+    vue.signaler_violation(volume_inconnu=False)
+    assert not vue.compteur_fiable and racine._compteur.consommes == 7
+    with pytest.raises(AcquisitionInterdite):
+        _ = vue.octets_restants
+    BudgetStockage.creer(horloge=horloge).verifier()

@@ -10,9 +10,12 @@ from labpilot import (
     stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus,
     stockage_smart_assemblage, stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie,
 )
+from labpilot.stockage_budget import BudgetStockage
+from labpilot.stockage_linux_commun import _identite_locale
+from labpilot.stockage_smart_budget import BudgetSmart
 from labpilot.stockage_smart_assemblage import SimulationSmart
 from labpilot.stockage_smart_rapport import CodeSmart, interpreter_rapport
-from test_stockage_smart import _DISKSEQ, _DISQUE
+from test_stockage_smart import _DISKSEQ, _DISQUE, borne
 from test_stockage_smart_collecte import (
     _ATA, _HOTE_PHYSIQUE, _VERSION, ata, enveloppe, identite, interdire_acces_reels, json_octets, rapport,
     simuler_commandes, trois_identites,
@@ -365,3 +368,183 @@ def test_diagnostic_de_normalisation_distinct_de_la_couverture(inventaire, retou
         {"code": code, "section": "blocs", "niveau": "limitation", "ressource": bloc["identite"]},
     ]
     assert "MARQUEUR_PRIVE" not in json.dumps(resultat)
+
+
+@pytest.fixture
+def lot(borne, trois_identites, simuler_commandes):
+    observations = [i.bloc for i in trois_identites[:2]]
+    blocs = {b.maj_min: {"identite": _identite_locale("bloc", b.maj_min)} for b in observations}
+    documents = [enveloppe(_VERSION), rapport(temperature={"current": 23}),
+                 rapport(arguments=(*_ATA[:-1], "/dev/sdb"), temperature={"current": 24})]
+    trace = simuler_commandes([{"document": d, "duree": t} for d, t in zip(documents, (1, 1.5, 0))])
+    racine = BudgetStockage.creer(horloge=lambda: trace.horloge.temps)
+    racine.consommer(17)
+
+    def lancer(executer=stockage_processus._executer_processus):
+        return stockage_smart_assemblage.assembler_smart(
+            {"etat": "connu", "couverture": "complete"}, blocs, observations,
+            SimulationSmart(borne, borne, executer, True, True), budget=racine,
+        )
+
+    trace.volume = 17 + sum(len(json_octets(d)) for d in documents)
+    return lancer, racine, trace
+
+
+def test_budget_unique_du_premier_attribut_au_dernier_disque(lot, borne, monkeypatch):
+    lancer, racine, trace = lot
+    budgets = []
+    verifier = BudgetSmart.verifier_acquisition
+
+    def observer(self):
+        budgets.append(self)
+        return verifier(self)
+
+    monkeypatch.setattr(BudgetSmart, "verifier_acquisition", observer)
+    bilan, _ = lancer()
+    assert bilan["observations_exploitables"] == bilan["tentatives"] == 2
+    assert bilan["couverture"] == "complete"
+    assert budgets[0].racine is racine and all(b is budgets[0] for b in budgets)
+    assert racine.octets_consommes == trace.volume + sum(n for *_, n in borne.lectures)
+    assert trace.echeances == [(100, 102), (101, 103), (102.5, 103.6)]
+
+
+@pytest.mark.parametrize("temps", [False, True])
+def test_racine_epuisee_avant_eligibilite(lot, borne, temps):
+    lancer, racine, trace = lot
+    if temps:
+        trace.horloge.temps = racine.echeance
+    else:
+        racine.consommer(racine.octets_restants)
+    bilan, diagnostics = lancer()
+    assert bilan["couverture"] == "inconnue" and not borne.lectures and not trace.recherches
+    assert diagnostics[0]["code"] == ("budget_global_temps_epuise" if temps else "budget_global_volume_epuise")
+
+
+@pytest.mark.parametrize("code", ["budget_global_temps_epuise", "budget_global_volume_epuise",
+                                  "reserve_nettoyage_insuffisante", "processus_residuel", "format_non_supporte"])
+def test_cause_commune_conservee(lot, code):
+    lancer, racine, trace = lot
+
+    def refuser(*args, budget):
+        assert budget is racine
+        return None, None, None, code
+
+    bilan, diagnostics = lancer(refuser)
+    assert diagnostics[0] == {"section": "blocs", "code": code}
+    assert bilan["tentatives"] == 0 and not trace.appels
+    assert bilan["motifs"] == (["budget"] if "epuise" in code or "reserve" in code else ["collecte_empechee"])
+
+
+@pytest.mark.parametrize("incident", ["volume", "violation", "fournisseur"])
+@pytest.mark.parametrize("disque", [1, 2])
+def test_identite_finale_interrompue(lot, borne, incident, disque):
+    lancer, racine, trace = lot
+    lire = borne.acquerir_borne
+    reprises = []
+
+    def surveiller(*args, **kwargs):
+        if len(trace.appels) == disque + 1:
+            reprises.append(True)
+            raise OSError("confidentiel")
+        return lire(*args, **kwargs)
+
+    borne.acquerir_borne = surveiller
+
+    def executer(*args, **kwargs):
+        sortie = stockage_processus._executer_processus(*args, **kwargs)
+        if len(trace.appels) == disque + 1:
+            if incident == "volume":
+                racine.consommer(racine.octets_restants)
+            elif incident == "violation":
+                racine.signaler_violation(volume_inconnu=True)
+        return sortie
+
+    bilan, diagnostics = lancer(executer)
+    assert bilan["tentatives"] == disque and bilan["observations_exploitables"] == disque - 1
+    assert bilan["couverture"] == "limitee" and "collecte_empechee" in bilan["motifs"]
+    assert len(reprises) == int(incident == "fournisseur")
+    assert all(p.stdout.ferme and p.stderr.ferme for p in trace.processus)
+    assert racine.compteur_fiable == (incident == "volume")
+    cause = "budget_global_volume_epuise" if incident == "volume" else "violation_fournisseur_smart"
+    cible = "8:0" if disque == 1 else "8:16"
+    assert any(d["code"] == cause and d["ressource"]["identifiant_natif"] == cible for d in diagnostics)
+
+
+@pytest.mark.parametrize("lance", [False, True])
+def test_verification_finale_selon_lancement(lot, borne, lance):
+    lancer, _, _ = lot
+    avant = []
+
+    def executer(*args, **options):
+        if "au_lancement" not in options:
+            return stockage_processus._executer_processus(*args, **options)
+        if lance:
+            options["au_lancement"]()
+        avant.append(len(borne.lectures))
+        return None, None, None, "budget_global_temps_epuise"
+
+    bilan, diagnostics = lancer(executer)
+    assert bilan["tentatives"] == int(lance) and not bilan["observations_exploitables"]
+    assert (len(borne.lectures) > avant[0]) is lance
+    assert diagnostics[0]["code"] == "budget_global_temps_epuise"
+
+
+@pytest.mark.parametrize("disque,exception", [
+    (None, RuntimeError), (1, RuntimeError), (2, RuntimeError), (1, KeyboardInterrupt),
+])
+def test_exception_apres_lancement_et_identite_finale(lot, borne, disque, exception):
+    from labpilot.stockage_budget import AcquisitionInterdite
+
+    lancer, racine, trace = lot
+    initiale = exception("lanceur")
+    avant = []
+
+    def refuser(*args, **options):
+        raise OSError
+
+    def executer(*args, **options):
+        sortie = stockage_processus._executer_processus(*args, **options)
+        if "au_lancement" in options and len(trace.appels) == (disque or 1) + 1:
+            avant.append(len(borne.lectures))
+            if disque:
+                borne.acquerir_borne = refuser
+            raise initiale
+        return sortie
+
+    if disque and exception is RuntimeError:
+        bilan, diagnostics = lancer(executer)
+        assert bilan["tentatives"] == disque and bilan["observations_exploitables"] == disque - 1
+        assert bilan["couverture"] == "limitee" and len(trace.appels) == disque + 1
+        assert [d["code"] for d in diagnostics] == ["echec_commande", "violation_fournisseur_smart"]
+        cible = "8:0" if disque == 1 else "8:16"
+        assert all(d["ressource"]["identifiant_natif"] == cible for d in diagnostics)
+    else:
+        with pytest.raises(exception) as erreur:
+            lancer(executer)
+        assert erreur.value is initiale
+    assert all(p.stdout.ferme and p.stderr.ferme for p in trace.processus)
+    if disque:
+        with pytest.raises(AcquisitionInterdite):
+            racine.verifier()
+        assert not racine.compteur_fiable
+    else:
+        assert len(borne.lectures) > avant[0]
+
+
+def test_violation_finale_conserve_erreur_du_lanceur(lot, borne):
+    lancer, racine, trace = lot
+
+    def refuser(*args, **options):
+        raise OSError
+
+    def executer(*args, **options):
+        sortie = stockage_processus._executer_processus(*args, **options)
+        if "au_lancement" in options:
+            borne.acquerir_borne = refuser
+            return None, None, None, "delai_depasse"
+        return sortie
+
+    bilan, diagnostics = lancer(executer)
+    assert bilan["tentatives"] == 1 and not bilan["observations_exploitables"]
+    assert len(trace.appels) == 2 and not racine.compteur_fiable
+    assert [d["code"] for d in diagnostics] == ["delai_depasse", "violation_fournisseur_smart"]

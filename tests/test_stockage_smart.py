@@ -8,8 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from labpilot import stockage_blocs, stockage_local, stockage_smart_sysfs
+from labpilot.stockage_budget import AcquisitionInterdite, BudgetStockage
 from labpilot.stockage_linux_commun import BlocObserve
 from labpilot.stockage_smart import EtatEligibilite, MotifEligibilite, identifier_smart, verifier_identite_smart
+from labpilot.stockage_smart_budget import BudgetSmart, BudgetSmartEpuise, LecturePassive, ViolationFournisseurSmart
+from labpilot.stockage_smart_hote import EtatHoteSmart, evaluer_hote_smart
+from labpilot.stockage_smart_sysfs import AccesSysfs, Consultation
 
 
 _BLOC = BlocObserve("8:0", "sda", "disk", False, False, frozenset())
@@ -294,3 +298,241 @@ def test_inventaire_historique_ne_produit_pas_de_metadonnees(monkeypatch):
     resultat = stockage_local.etat_blocs_locaux()
     assert len(resultat["sections"]["blocs"]["ressources"]) == 1
     assert "smart" not in repr(resultat)
+
+
+def _budget(volume=8192, horloge=lambda: 0):
+    return BudgetSmart(racine=BudgetStockage.creer(capacite=volume, horloge=horloge))
+
+
+@pytest.fixture
+def borne(ata):
+    ata.lectures = []
+    ata.indices = {"/proc/cpuinfo": b"processor : 0\nflags : fpu\n",
+                   "/sys/class/dmi/id/sys_vendor": b"OEM", "/sys/class/dmi/id/product_name": b"PC"}
+
+    def lire(operation, chemin, *, limite):
+        assert limite > 0
+        if operation == "readlink":
+            source = ata.liens[chemin].encode() if chemin in ata.liens else None
+        elif operation == "non_vide":
+            source = b"dm-0" if chemin in ata.dependants else b""
+        else:
+            source = (ata.indices if operation == "hote" else ata.valeurs).get(chemin)
+        if source is None:
+            return LecturePassive(b"", "absent")
+        morceau = source[:limite]
+        ata.lectures.append((operation, chemin, limite, len(morceau)))
+        return LecturePassive(morceau, "complet" if len(source) <= limite else "tronque")
+
+    ata.acquerir_borne = lire
+    return ata
+
+
+def test_identite_bornee_et_repetee(borne):
+    budget = _budget()
+    budget.racine.consommer(57)
+    identite = identifier_smart(_BLOC, acces=borne, budget=budget).identite
+    assert identite and verifier_identite_smart(identite, acces=borne, budget=budget)
+    assert sum(c == _DISKSEQ for _, c, _, _ in borne.lectures) == 4
+    assert budget.racine.octets_consommes == 57 + sum(n for _, _, _, n in borne.lectures)
+    borne.dependants.add((*_DISQUE, "holders"))
+    assert not verifier_identite_smart(identite, acces=borne, budget=budget)
+    assert borne.lectures[-1] == ("non_vide", (*_DISQUE, "holders"), 1025, 4)
+    assert budget.racine.octets_consommes == 57 + sum(n for _, _, _, n in borne.lectures)
+
+
+@pytest.mark.parametrize("volume", [2, 3])
+def test_diskseq_epuisement_exact(borne, volume):
+    budget = _budget(volume)
+    consultation = Consultation(borne, budget)
+    if volume == 2:
+        with pytest.raises(BudgetSmartEpuise, match="volume"):
+            consultation.lire(_DISKSEQ)
+    else:
+        assert consultation.lire(_DISKSEQ) == b"43\n"
+    with pytest.raises(BudgetSmartEpuise, match="volume"):
+        consultation.lire(_DISKSEQ)
+    assert borne.lectures == [("lire", _DISKSEQ, volume, volume)]
+    assert budget.racine.octets_restants == 0
+
+
+@pytest.mark.parametrize("cible", ["../hors", "/etc/prive", "/sys/devices/é", "x" * 1026])
+def test_lien_invalide_debite(borne, cible):
+    borne.liens[_ENTREE] = cible
+    budget = _budget()
+    assert identifier_smart(_BLOC, acces=borne, budget=budget).identite is None
+    assert not borne.appels and budget.racine.octets_consommes == min(1025, len(cible.encode()))
+
+
+@pytest.mark.parametrize("operation", ["readlink", "lire", "non_vide"])
+@pytest.mark.parametrize("etat", ["tronque", "erreur"])
+def test_fragments_inutilisables(borne, operation, etat):
+    lire = borne.acquerir_borne
+
+    def fragment(op, chemin, *, limite):
+        resultat = lire(op, chemin, limite=limite)
+        return LecturePassive(resultat.octets, etat) if op == operation else resultat
+
+    borne.acquerir_borne = fragment
+    budget = _budget()
+    assert identifier_smart(_BLOC, acces=borne, budget=budget).identite is None
+    assert borne.lectures[-1][0] == operation
+    assert budget.racine.octets_consommes == sum(n for _, _, _, n in borne.lectures)
+
+
+def test_hote_borne(borne):
+    budget = _budget(300000)
+    assert evaluer_hote_smart(borne, attestation_physique=True, budget=budget) == EtatHoteSmart.PHYSIQUE_ATTESTE
+    assert [limite for _, _, limite, _ in borne.lectures] == [262145, 257, 257]
+    borne.indices["/sys/class/dmi/id/product_name"] = b"x" * 258
+    assert evaluer_hote_smart(borne, attestation_physique=True, budget=budget) == EtatHoteSmart.INDETERMINE
+    assert budget.racine.octets_consommes == sum(n for _, _, _, n in borne.lectures)
+
+
+def test_expiration_pendant_acquisition(borne):
+    temps = [0]
+    budget = _budget(horloge=lambda: temps[0])
+
+    def lire(*args, **kwargs):
+        temps[0] = 4
+        return LecturePassive(b"abc", "erreur")
+
+    borne.acquerir_borne = lire
+    with pytest.raises(BudgetSmartEpuise):
+        evaluer_hote_smart(borne, budget=budget)
+    assert budget.racine.octets_consommes == 3
+
+
+@pytest.mark.parametrize("volume", [5, 100])
+def test_violation_non_masquee(borne, volume):
+    budget = _budget(volume)
+    borne.acquerir_borne = lambda *a, **k: LecturePassive(b"prive" * 7, "complet")
+    with pytest.raises(ViolationFournisseurSmart) as erreur:
+        Consultation(borne, budget).lire(_DISKSEQ)
+    assert "prive" not in str(erreur.value)
+    assert budget.racine.compteur_fiable is (volume >= 35)
+    if volume >= 35:
+        assert budget.racine.octets_consommes == 35
+    else:
+        assert budget.racine._compteur.consommes == 0
+        with pytest.raises(AcquisitionInterdite):
+            _ = budget.racine.octets_consommes
+
+
+def test_refus_non_borne(ata):
+    with pytest.raises(ViolationFournisseurSmart):
+        Consultation(ata, _budget())
+    with pytest.raises(ViolationFournisseurSmart):
+        Consultation(AccesSysfs(), _budget())
+    with pytest.raises(ViolationFournisseurSmart):
+        evaluer_hote_smart(lambda *a: pytest.fail("Accès interdit"), budget=_budget())
+
+
+def test_lien_tronque_avant_recoupement(borne):
+    budget = _budget(8)
+    with pytest.raises(BudgetSmartEpuise, match="volume"):
+        identifier_smart(_BLOC, acces=borne, budget=budget)
+    assert borne.lectures == [("readlink", _ENTREE, 8, 8)]
+    assert not borne.appels and budget.racine.octets_restants == 0
+
+
+@pytest.mark.parametrize("incident,connu", [
+    (OSError("prive"), None), (FileNotFoundError(), None), (ValueError(), None),
+    (None, None), (LecturePassive(None, "complet"), None),
+    (LecturePassive(b"abc", "invalide"), 3), (LecturePassive(b"x", "absent"), 1),
+])
+def test_incident_prioritaire_et_terminal(borne, incident, connu):
+    temps = [0]
+    budget = _budget(horloge=lambda: temps[0])
+    vue = budget.racine.secondaire(2)
+    consultation = Consultation(borne, budget)
+    appels = []
+
+    def lire(*args, **kwargs):
+        appels.append(1)
+        temps[0] = 5
+        if isinstance(incident, Exception):
+            raise incident
+        return incident
+
+    borne.acquerir_borne = lire
+    with pytest.raises(ViolationFournisseurSmart) as erreur:
+        evaluer_hote_smart(borne, budget=budget)
+    assert "prive" not in str(erreur.value)
+    assert vue.compteur_fiable is (connu is not None)
+    if connu is not None:
+        assert vue.octets_consommes == connu
+    with pytest.raises(AcquisitionInterdite):
+        consultation.lire(_DISKSEQ)
+    with pytest.raises(AcquisitionInterdite):
+        BudgetSmart(racine=vue).verifier_acquisition()
+    assert appels == [1]
+
+
+def test_erreur_partielle_declaree_sans_violation(borne):
+    budget = _budget()
+    borne.acquerir_borne = lambda *a, **k: LecturePassive(b"abc", "erreur")
+    with pytest.raises(OSError):
+        Consultation(borne, budget).lire(_DISKSEQ)
+    budget.verifier_acquisition()
+    assert budget.racine.compteur_fiable and budget.racine.octets_consommes == 3
+
+
+def test_interruption_fournisseur_preservee(borne):
+    budget = _budget()
+
+    def interrompre(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    borne.acquerir_borne = interrompre
+    with pytest.raises(KeyboardInterrupt):
+        Consultation(borne, budget).lire(_DISKSEQ)
+    assert not budget.racine.compteur_fiable
+    with pytest.raises(AcquisitionInterdite):
+        budget.racine.verifier()
+
+
+def test_interruption_resolution_fournisseur():
+    budget = _budget()
+
+    class Fournisseur:
+        @property
+        def acquerir_borne(self):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        Consultation(Fournisseur(), budget)
+    assert not budget.racine.compteur_fiable
+    with pytest.raises(AcquisitionInterdite):
+        budget.verifier()
+
+
+@pytest.mark.parametrize("phase", ["resolution", "execution"])
+def test_arret_metadonnees_prioritaire(borne, phase):
+    temps = [0]
+    appels = []
+    budget = _budget(horloge=lambda: temps[0])
+
+    class Fournisseur:
+        acquerir_borne = staticmethod(borne.acquerir_borne)
+
+        @property
+        def lstat(self):
+            temps[0] = 5
+            if phase == "resolution":
+                budget.racine.signaler_violation(volume_inconnu=False)
+            return self.lire
+
+        def lire(self, chemin):
+            appels.append(chemin)
+            raise KeyboardInterrupt
+
+    consultation = Consultation(Fournisseur(), budget)
+    with pytest.raises(AcquisitionInterdite if phase == "resolution" else KeyboardInterrupt):
+        consultation.existe(_ENTREE)
+    assert appels == ([] if phase == "resolution" else [_ENTREE])
+    assert budget.racine.compteur_fiable
+    with pytest.raises(AcquisitionInterdite):
+        consultation.noeud_bloc("sda")
+    with pytest.raises(AcquisitionInterdite):
+        budget.verifier()

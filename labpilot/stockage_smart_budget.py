@@ -2,14 +2,28 @@
 
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
-from .stockage_budget import BudgetStockage, _fin, _instant, _somme_inferieure
+from .stockage_budget import AcquisitionInterdite, BudgetStockage, _fin, _instant, _somme_inferieure
 from .stockage_processus import _DELAI, _DELAI_NETTOYAGE
 
 
 _DUREE_SMART = 4.0
 _RESERVE_IDENTITE = 0.2
+_IDENTITE_INITIALE = ContextVar("identite_initiale_smart", default=())
+
+
+class ViolationFournisseurSmart(AcquisitionInterdite):
+    """Interrompre la collecte sans exposer de contenu brut."""
+
+
+@dataclass(frozen=True)
+class LecturePassive:
+    """Une acquisition unique. Même une erreur doit restituer les octets reçus."""
+
+    octets: bytes
+    etat: str  # complet, tronque, erreur ou absent (sans octets).
 
 
 class BudgetSmartEpuise(Exception):
@@ -43,11 +57,24 @@ class BudgetSmart:
     def echeance(self):
         return self.echeance_locale if self.racine is None else min(self.echeance_locale, self.racine.echeance)
 
+    @contextmanager
+    def identite_initiale(self):
+        """Applique les réserves aux consultations imbriquées sans recréer le budget."""
+        jeton = _IDENTITE_INITIALE.set((*_IDENTITE_INITIALE.get(), self))
+        try:
+            yield
+        finally:
+            _IDENTITE_INITIALE.reset(jeton)
+
     def _verifier_temps(self, maintenant):
+        if self.racine is not None:
+            self.racine.verifier_integrite()
         if maintenant >= self.echeance:
             if self.racine is not None and self.racine.echeance <= self.echeance_locale:
                 raise BudgetSmartEpuise("budget_global_temps_epuise")
             raise BudgetSmartEpuise()
+        if any(budget is self for budget in _IDENTITE_INITIALE.get()):
+            self._verifier_reserves(maintenant, identite_finale=True)
 
     def verifier(self):
         """Contrôle temporel seul, y compris après un débit exact."""
@@ -60,19 +87,74 @@ class BudgetSmart:
             raise BudgetSmartEpuise("budget_global_volume_epuise")
         return maintenant
 
+    def violation(self, message, *, volume_inconnu=False):
+        if self.racine is not None:
+            self.racine.signaler_violation(volume_inconnu=volume_inconnu)
+        raise ViolationFournisseurSmart(message) from None
+
+    def lecture_bornee(self, fournisseur):
+        if self.racine is not None:
+            self.racine.verifier_integrite()
+        try:
+            lire = getattr(fournisseur, "acquerir_borne", None)
+        except Exception:
+            self.violation("Fournisseur inaccessible.", volume_inconnu=True)
+        except BaseException:
+            if self.racine is not None:
+                self.racine.signaler_violation(volume_inconnu=True)
+            raise
+        if self.racine is None or not callable(lire):
+            self.violation("Acquisition bornée indisponible.")
+        return lire
+
+    def acquerir(self, fournisseur, operation, chemin, maximum):
+        """Le fournisseur borne avant lecture et ne débite jamais lui-même."""
+        lire = self.lecture_bornee(fournisseur)
+        self.verifier_acquisition()
+        limite = self.racine.limite_lecture(maximum + 1)
+        with consultation_bornee(self):
+            try:
+                resultat = lire(operation, chemin, limite=limite)
+            except Exception:
+                self.violation("Acquisition passive non documentée.", volume_inconnu=True)
+            except BaseException:
+                self.racine.signaler_violation(volume_inconnu=True)
+                raise
+            if type(resultat) is not LecturePassive or type(resultat.octets) is not bytes:
+                self.violation("Résultat passif invalide.", volume_inconnu=True)
+            taille = len(resultat.octets)
+            if taille > self.racine.octets_restants:
+                self.violation("Plafond global violé par le fournisseur.", volume_inconnu=True)
+            self.racine.consommer(taille)
+            etat = resultat.etat
+            if (taille > limite or type(etat) is not str or etat not in ("complet", "tronque", "erreur", "absent")
+                    or (etat == "absent" and taille)):
+                self.violation("Contrat de lecture passive violé.")
+        if etat == "absent":
+            raise FileNotFoundError
+        if resultat.etat != "complet" or taille > maximum:
+            if resultat.etat == "tronque" and not self.racine.octets_restants and taille <= maximum:
+                raise BudgetSmartEpuise("budget_global_volume_epuise")
+            raise OSError("Lecture passive inexploitable.")
+        return resultat.octets
+
     def limite_travail(self, *, identite_finale=False):
         """Limite absolue avant nettoyage et éventuelle revérification."""
         reserve = _DELAI_NETTOYAGE + (_RESERVE_IDENTITE if identite_finale else 0.0)
         return _somme_inferieure(self.echeance, -reserve)
 
-    def echeance_commande(self, *, identite_finale=False):
-        maintenant = self.verifier_acquisition()
+    def _verifier_reserves(self, maintenant, *, identite_finale):
         limite = self.limite_travail(identite_finale=identite_finale)
         if limite <= maintenant:
             if self.racine is not None and self.racine.echeance <= self.echeance_locale:
                 if _somme_inferieure(self.echeance, -_DELAI_NETTOYAGE) <= maintenant:
                     raise BudgetSmartEpuise("reserve_nettoyage_insuffisante")
             raise BudgetSmartEpuise()
+        return limite
+
+    def echeance_commande(self, *, identite_finale=False):
+        maintenant = self.verifier_acquisition()
+        limite = self._verifier_reserves(maintenant, identite_finale=identite_finale)
         return min(_fin(maintenant, _DELAI), limite)
 
 

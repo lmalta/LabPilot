@@ -4,9 +4,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from . import stockage_smart_collecte as collecte
+from .stockage_budget import AcquisitionInterdite, BudgetStockage
 from .stockage_contrats import RegleDiagnostic
 from .stockage_smart import EtatEligibilite, identifier_smart
-from .stockage_smart_budget import BudgetSmart, BudgetSmartEpuise, consultation_bornee
+from .stockage_smart_budget import BudgetSmart, BudgetSmartEpuise, _DUREE_SMART, consultation_bornee
 from .stockage_smart_contrats import ProfilSmart, observation_exploitable
 from .stockage_smart_hote import LireIndiceHote
 from .stockage_smart_normalisation import MotifNormalisationAta, normaliser_smart_ata
@@ -67,7 +68,12 @@ def _eligibles(candidats, blocs, simulation, budget, diagnostics):
         try:
             with consultation_bornee(budget):
                 resultat = identifier_smart(candidat, acces=simulation.acces_sysfs, budget=budget)
-        except BudgetSmartEpuise:
+        except AcquisitionInterdite:
+            diagnostics.append({"section": "blocs", "code": "violation_fournisseur_smart"})
+            return eligibles, True
+        except BudgetSmartEpuise as erreur:
+            if budget.racine is not None and erreur.code != "budget_epuise":
+                diagnostics.append({"section": "blocs", "code": erreur.code})
             diagnostics.append({"section": "blocs", "code": "smart_budget_eligibilite"})
             return eligibles, True
         if resultat.etat == EtatEligibilite.ELIGIBLE:
@@ -85,8 +91,14 @@ def _lire_eligibles(eligibles, blocs, simulation, budget, diagnostics):
     resultat = collecte.collecter_smart_ata(
         tuple(eligibles), acces_sysfs=simulation.acces_sysfs, lire_indice_hote=simulation.lire_indice_hote,
         executer_processus=simulation.executer_processus, attestation_physique=simulation.attestation_physique,
-        echeance_globale=budget.echeance,
+        budget=budget,
     )
+    for cible, cause in resultat.causes:
+        diagnostic = {"section": "blocs", "code": cause}
+        if cible is not None:
+            diagnostic["ressource"] = blocs[cible]["identite"]
+        if diagnostic not in diagnostics:
+            diagnostics.append(diagnostic)
     selection = eligibles[:collecte._MAX_DISQUES]
     if resultat.code is not None:
         if resultat.lectures or resultat.tentatives:
@@ -115,9 +127,18 @@ def _lire_eligibles(eligibles, blocs, simulation, budget, diagnostics):
     return resultat.tentatives, exploitables, budget_epuise, empechee
 
 
-def assembler_smart(section, blocs, observations, simulation, *, heure_limite, horloge):
+def assembler_smart(section, blocs, observations, simulation, *, heure_limite=None, horloge=None,
+                    budget: BudgetStockage | None = None):
     """Enrichit uniquement les ressources blocs de cette observation."""
-    budget = BudgetSmart(min(heure_limite, horloge() + collecte._BUDGET), horloge)
+    if budget is None:
+        budget = BudgetSmart(min(heure_limite, horloge() + _DUREE_SMART), horloge)
+    else:
+        if heure_limite is not None or horloge is not None:
+            raise ValueError("Échéances SMART concurrentes.")
+        if (type(simulation) is not SimulationSmart or simulation.autorisee is not True
+                or not callable(simulation.executer_processus)):
+            raise ValueError("Simulation SMART non autorisée.")
+        budget = BudgetSmart(racine=budget)
     candidats = sorted(
         (bloc for bloc in observations if bloc.type_natif in {"disk", None}),
         key=lambda bloc: tuple(map(int, bloc.maj_min.split(":"))),

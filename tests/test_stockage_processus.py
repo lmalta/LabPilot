@@ -5,7 +5,7 @@ import signal
 import pytest
 
 from labpilot import stockage_blocs, stockage_local, stockage_montages, stockage_processus
-from labpilot.stockage_budget import BudgetStockage
+from labpilot.stockage_budget import AcquisitionInterdite, BudgetStockage
 
 
 pytestmark = pytest.mark.usefixtures("interdire_commandes_stockage")
@@ -449,3 +449,20 @@ def test_nettoyage_tardif_preserve_resultat(monkeypatch, simuler_processus_stock
     assert not processus.signaux_groupe and not stockage_processus._PROCESSUS_RESIDUELS
     assert _lancer(budget)[3] == "budget_global_temps_epuise"
     assert len(appels) == 1 and budget.octets_consommes == 5
+
+
+@pytest.mark.parametrize("avant", [True, False])
+def test_violation_interdit_lancement_ou_lecture(simuler_processus_stockage, horloge, avant):
+    budget = BudgetStockage.creer(horloge=horloge)
+    enfant, appels, lectures = simuler_processus_stockage()
+
+    def bloquer():
+        budget.signaler_violation(volume_inconnu=False)
+
+    if avant:
+        bloquer()
+    with pytest.raises(AcquisitionInterdite):
+        _lancer(budget, au_lancement=bloquer)
+    assert len(appels) == int(not avant) and not lectures
+    if not avant:
+        assert enfant.stdout.ferme and enfant.stderr.ferme and enfant.attentes == [0.2]

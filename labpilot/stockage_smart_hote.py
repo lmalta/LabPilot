@@ -32,8 +32,11 @@ LireIndiceHote = Callable[[str, int], bytes | None]
 
 def _lire(lire_indice, chemin, limite, budget):
     try:
-        with consultation_bornee(budget):
-            valeur = lire_indice(chemin, limite)
+        if budget is not None and budget.racine is not None:
+            valeur = budget.acquerir(lire_indice, "hote", chemin, limite)
+        else:
+            with consultation_bornee(budget):
+                valeur = lire_indice(chemin, limite)
     except FileNotFoundError:
         return None, True
     except OSError:

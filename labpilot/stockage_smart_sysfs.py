@@ -68,6 +68,8 @@ class AccesSysfs:
     """Primitives Linux injectables, sans ouverture des nœuds de /dev."""
 
     def __init__(self, budget: BudgetSmart | None = None):
+        if budget is not None and budget.racine is not None:
+            budget.violation("Accès sysfs réel non qualifié.")
         self._budget = budget
 
     def _appeler(self, operation, *arguments, **options):
@@ -152,27 +154,54 @@ class Consultation:
     """Un budget d'opérations par disque, partagé par les recoupements."""
 
     def __init__(self, acces, budget: BudgetSmart | None = None):
+        if budget is not None and budget.racine is not None:
+            if isinstance(acces, AccesSysfs):
+                budget.violation("Accès sysfs réel non qualifié.")
+            budget.lecture_bornee(acces)
         self._acces = AccesSysfs(budget) if budget is not None and type(acces) is AccesSysfs else acces
         self._budget = budget
         self._restant = _MAX_OPERATIONS
 
-    def _appeler(self, operation, argument):
+    def _appeler(self, operation, argument, maximum=None):
         if self._restant == 0:
             raise TopologieInvalide()
         self._restant -= 1
+        if self._budget is not None and self._budget.racine is not None:
+            if maximum is not None:
+                return self._budget.acquerir(self._acces, operation, argument, maximum)
+            self._budget.verifier_acquisition()
         with consultation_bornee(self._budget):
-            return operation(argument)
+            try:
+                methode = getattr(self._acces, operation)
+                if self._budget is not None and self._budget.racine is not None:
+                    self._budget.racine.verifier_integrite()
+                return methode(argument)
+            except OSError:
+                raise  # Métadonnées structurées sans acquisition de contenu.
+            except Exception:
+                if self._budget is not None and self._budget.racine is not None:
+                    self._budget.violation("Fournisseur de métadonnées invalide.")
+                raise
+            except BaseException:
+                if self._budget is not None and self._budget.racine is not None:
+                    self._budget.racine.signaler_violation(volume_inconnu=False)
+                raise
 
     def lien(self, chemin, *, racines, facultatif=False):
         _verifier_chemin(chemin)
         try:
-            brut = self._appeler(self._acces.readlink, chemin)
+            brut = self._appeler("readlink", chemin, _LONGUEUR_CHEMIN)
+            if self._budget is not None and self._budget.racine is not None:
+                try:
+                    brut = brut.decode("ascii")
+                except UnicodeDecodeError:
+                    raise TopologieInvalide() from None
         except FileNotFoundError:
             if facultatif:
                 return None
             raise
         cible = _cible_lien(chemin[:-1], brut)
-        if cible[0] not in racines or not stat.S_ISDIR(self._appeler(self._acces.lstat, cible).st_mode):
+        if cible[0] not in racines or not stat.S_ISDIR(self._appeler("lstat", cible).st_mode):
             # La cible doit être un répertoire canonique. Aucun enchaînement de liens.
             raise TopologieInvalide()
         return cible
@@ -180,7 +209,7 @@ class Consultation:
     def existe(self, chemin):
         _verifier_chemin(chemin)
         try:
-            self._appeler(self._acces.lstat, chemin)
+            self._appeler("lstat", chemin)
         except FileNotFoundError:
             return False
         return True
@@ -189,7 +218,7 @@ class Consultation:
         _verifier_chemin(chemin)
         if chemin[-1] not in _ATTRIBUTS_PASSIFS:
             raise TopologieInvalide()
-        valeur = self._appeler(self._acces.lire, chemin)
+        valeur = self._appeler("lire", chemin, _MAX_LECTURE)
         if type(valeur) is not bytes or len(valeur) > _MAX_LECTURE:
             raise TopologieInvalide()
         return valeur
@@ -197,8 +226,9 @@ class Consultation:
     def a_des_dependants(self, chemin):
         chemin = (*chemin, "holders")
         _verifier_chemin(chemin)
-        return self._appeler(self._acces.non_vide, chemin)
+        # Le fournisseur borné retourne les octets de la première entrée ou une fin établie.
+        return bool(self._appeler("non_vide", chemin, _LONGUEUR_CHEMIN))
 
     def noeud_bloc(self, kname):
         _verifier_chemin((kname,))
-        return self._appeler(self._acces.noeud_bloc, kname)
+        return self._appeler("noeud_bloc", kname)
