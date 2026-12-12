@@ -15,6 +15,7 @@ from labpilot.stockage_linux_commun import _identite_locale
 from labpilot.stockage_smart_budget import BudgetSmart
 from labpilot.stockage_smart_assemblage import SimulationSmart
 from labpilot.stockage_smart_rapport import CodeSmart, interpreter_rapport
+from test_stockage_montages import compteurs_fs, montage
 from test_stockage_smart import _DISKSEQ, _DISQUE, borne
 from test_stockage_smart_collecte import (
     _ATA, _HOTE_PHYSIQUE, _VERSION, ata, enveloppe, identite, interdire_acces_reels, json_octets, rapport,
@@ -28,15 +29,19 @@ def disque(kname="sda", maj_min="8:0", genre="disk"):
 
 
 @pytest.fixture
-def inventaire(monkeypatch, ata, simuler_commandes):
+def inventaire(monkeypatch, borne, simuler_commandes):
     def configurer(*, lignes=None, erreur_blocs=None, reponses=(), duree_historique=0,
-                   indices=None, attestation=True, executable="/usr/bin/smartctl"):
+                   indices=None, attestation=True, executable="/usr/bin/smartctl", mesures=False):
         ordre = []
         trace = simuler_commandes(reponses, executable_present=executable)
         monkeypatch.setattr(stockage_local, "monotonic", lambda: trace.horloge.temps)
 
+        trace.budgets = []
+
         def etape(nom, valeur):
-            def observer(*arguments):
+            def observer(*arguments, budget):
+                trace.budgets.append((budget, budget.octets_consommes))
+                budget.consommer(1)
                 ordre.append(nom)
                 if nom == "zpool-status":
                     trace.horloge.temps += duree_historique
@@ -45,7 +50,9 @@ def inventaire(monkeypatch, ata, simuler_commandes):
 
         donnees = [disque()] if lignes is None and erreur_blocs is None else lignes
         monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", etape("lsblk", (donnees, erreur_blocs)))
-        monkeypatch.setattr(stockage_montages, "_collecter_findmnt", etape("findmnt", ([], None)))
+        montages = [montage()] if mesures else []
+        monkeypatch.setattr(stockage_montages, "_collecter_findmnt", etape("findmnt", (montages, None)))
+        monkeypatch.setattr(stockage_montages, "_mesurer_montage", etape("fstatvfs", (compteurs_fs(), None)))
         monkeypatch.setattr(stockage_lvm, "_rapports_lvm", etape("lvm", dict.fromkeys(("pv", "vg", "lv"), ([], None))))
         monkeypatch.setattr(stockage_zfs, "_collecter_sous_verrou", etape("zpool-list", (b"", None)))
         monkeypatch.setattr(stockage_zfs_datasets, "_collecter_sous_verrou", etape("zfs-list", (b"", None)))
@@ -54,15 +61,23 @@ def inventaire(monkeypatch, ata, simuler_commandes):
         simuler = stockage_processus._executer_processus
 
         def executer(*arguments, **options):
+            budget = options["budget"]
+            trace.budgets.append((budget, budget.octets_consommes))
             ordre.append("smartctl")
             return simuler(*arguments, **options)
 
-        def lire_indice(chemin, limite):
-            ordre.append("hote")
-            return (_HOTE_PHYSIQUE if indices is None else indices).get(chemin)
+        borne.indices = _HOTE_PHYSIQUE if indices is None else indices
+        lire = borne.acquerir_borne
+
+        def acquerir(operation, chemin, *, limite):
+            if operation == "hote":
+                ordre.append("hote")
+            return lire(operation, chemin, limite=limite)
+
+        borne.acquerir_borne = acquerir
 
         simulation = SimulationSmart(
-            acces_sysfs=ata, lire_indice_hote=lire_indice, executer_processus=executer, autorisee=True,
+            acces_sysfs=borne, lire_indice_hote=borne, executer_processus=executer, autorisee=True,
             attestation_physique=attestation,
         )
         return simulation, trace, ordre
@@ -85,6 +100,36 @@ def couverture(resultat, compteurs, etat, motifs=()):
     }
 
 
+def test_racine_unique_par_invocation(inventaire, monkeypatch):
+    racines = []
+    creer = BudgetStockage.creer
+
+    def enregistrer(**options):
+        racine = creer(**options)
+        racines.append(racine)
+        return racine
+
+    monkeypatch.setattr(BudgetStockage, "creer", staticmethod(enregistrer))
+    simulation, trace, ordre = inventaire(mesures=True, reponses=[
+        {"document": enveloppe(_VERSION)}, {"document": rapport(temperature={"current": 23})},
+    ])
+    assert not callable(simulation.lire_indice_hote)
+    resultat = observer(simulation)
+    couverture(resultat, (1, 1, 1, 1), "complete")
+    racine, = racines
+    assert racine.capacite == 8 * 1024 * 1024 and racine.echeance == 118
+    etapes = ["lsblk", "findmnt", "fstatvfs", "lvm", "zpool-list", "zfs-list", "zpool-status"]
+    assert ordre[:7] == etapes and ordre[7] == "hote" and ordre[-2:] == ["smartctl"] * 2
+    assert all(b is racine for b, _ in trace.budgets)
+    volumes = [n for _, n in trace.budgets]
+    assert volumes[:7] == list(range(7))
+    assert 7 < volumes[7] < volumes[8] < racine.octets_consommes
+    stockage_local.etat_stockage_local()
+    assert len(racines) == 2 and racines[1] is not racine
+    assert ordre[-7:] == etapes and racines[1].octets_consommes == 7
+    assert all(b is racines[1] for b, _ in trace.budgets[9:])
+
+
 def test_sans_demande_smart_sortie_historique_strictement_identique(inventaire, ata):
     simulation, trace, ordre = inventaire()
     historique = stockage_local.etat_stockage_local()
@@ -100,6 +145,8 @@ def test_demande_sans_configuration_autorisee_refusee(inventaire, ata):
     for config in (None, replace(simulation, autorisee=False)):
         with pytest.raises(ValueError, match="Simulation SMART non autorisée"):
             observer(config)
+    with pytest.raises(ValueError, match="Dépendances"):
+        observer(replace(simulation, lire_indice_hote=lambda *_: None))
     assert not ordre and not trace.recherches and not ata.appels
 
 
@@ -548,3 +595,191 @@ def test_violation_finale_conserve_erreur_du_lanceur(lot, borne):
     assert bilan["tentatives"] == 1 and not bilan["observations_exploitables"]
     assert len(trace.appels) == 2 and not racine.compteur_fiable
     assert [d["code"] for d in diagnostics] == ["delai_depasse", "violation_fournisseur_smart"]
+
+
+def test_collision_diagnostic_smart():
+    profil = stockage_local._PROFIL_LOCAL
+    conflit = {"processus_smart_residuel": profil.diagnostics["echec_commande"]}
+    with pytest.raises(ValueError, match="Définitions contradictoires"):
+        stockage_local.profil_avec_smart(replace(profil, diagnostics=conflit))
+
+
+def test_solde_nul_apres_derniere_acquisition(inventaire, monkeypatch):
+    inventaire()
+    lire = stockage_zfs_topologie._collecter_sous_verrou
+
+    def terminer(*, budget):
+        rapport = lire(budget=budget)
+        budget.consommer(budget.octets_restants)
+        return rapport
+
+    monkeypatch.setattr(stockage_zfs_topologie, "_collecter_sous_verrou", terminer)
+    assert stockage_local.etat_stockage_local()["statut"] == "complete"
+
+
+def test_residuel_smart_avant_lanceur(inventaire, monkeypatch):
+    simulation, trace, _ = inventaire()
+    disponible = stockage_processus._famille_disponible
+    monkeypatch.setattr(stockage_processus, "_famille_disponible", lambda f: f != "smart" and disponible(f))
+    resultat = observer(simulation)
+    assert not trace.recherches and resultat["statut"] == "partielle"
+    assert {"section": "blocs", "code": "processus_smart_residuel", "niveau": "limitation"} in resultat["diagnostics"]
+
+
+def test_cause_globale_smart_sans_cible_arbitraire(inventaire):
+    simulation, _, _ = inventaire(reponses=[{"document": enveloppe(_VERSION)}])
+
+    def refuser(*args, **options):
+        if "au_lancement" in options:
+            return None, None, None, "budget_global_volume_epuise"
+        return simulation.executer_processus(*args, **options)
+
+    resultat = observer(replace(simulation, executer_processus=refuser))
+    assert resultat["statut"] == "partielle"
+    diagnostics = resultat["diagnostics"]
+    assert {"section": "blocs", "code": "budget_global_volume_epuise", "niveau": "erreur"} in diagnostics
+    assert sum(d["code"] == "smart_budget" for d in diagnostics) == 1
+
+
+def test_violation_et_cause_initiale_publiques(inventaire):
+    simulation, _, _ = inventaire(reponses=[{"document": enveloppe(_VERSION)}, {"document": rapport()}])
+
+    def executer(*args, **options):
+        sortie = simulation.executer_processus(*args, **options)
+        if "au_lancement" in options:
+            options["budget"].signaler_violation(volume_inconnu=True)
+            raise RuntimeError("interne")
+        return sortie
+
+    resultat = observer(replace(simulation, executer_processus=executer))
+    diagnostics = resultat["diagnostics"]
+    assert {"section": "blocs", "code": "echec_commande", "niveau": "erreur"} in diagnostics
+    assert {"section": "blocs", "code": "violation_fournisseur_smart", "niveau": "erreur",
+            "ressource": index_blocs(resultat)["8:0"]["identite"]} in diagnostics
+    assert "interne" not in repr(diagnostics)
+
+
+@pytest.mark.parametrize("vide", [False, True])
+def test_interdiction_entre_familles(inventaire, monkeypatch, borne, vide):
+    simulation, trace, ordre = inventaire(lignes=[] if vide else [disque()])
+    lire = stockage_montages._inventaire_montages
+
+    def terminer(blocs, *, budget):
+        rapport = lire(blocs, budget=budget)
+        budget.signaler_violation(volume_inconnu=False)
+        return rapport
+
+    monkeypatch.setattr(stockage_montages, "_inventaire_montages", terminer)
+    resultat = observer(simulation)
+    assert ordre == ["lsblk", "findmnt"] and not borne.appels and not trace.recherches
+    assert resultat["sections"]["montages"]["ressources"] == []
+    assert resultat["sections"]["lvm_pv"]["etat"] == "indisponible"
+    codes = {"acquisition_interdite", "couverture_non_etablie"}
+    if vide:
+        couverture(resultat, (0, 0, 0, 0), "complete")
+    else:
+        couverture(resultat, (1, 0, 0, 0), "inconnue", {"eligibilite_indeterminee"})
+        codes.add("smart_eligibilite_indeterminee")
+    assert {d["code"] for d in resultat["diagnostics"]} == codes
+
+
+def test_interruption_zfs_conserve_pool(inventaire, monkeypatch):
+    from test_stockage_zfs_assemblage import ligne_pool
+    from labpilot.stockage_budget import AcquisitionInterdite
+
+    simulation, trace, ordre = inventaire()
+    monkeypatch.setattr(stockage_zfs, "_collecter_sous_verrou", lambda *, budget: (ligne_pool(), None))
+
+    def interrompre(*, budget):
+        raise AcquisitionInterdite("confidentiel")
+
+    monkeypatch.setattr(stockage_zfs_datasets, "_collecter_sous_verrou", interrompre)
+    resultat = observer(simulation)
+    assert resultat["sections"]["zfs_pools"]["ressources"]
+    assert resultat["sections"]["zfs_datasets"]["ressources"] is None
+    assert resultat["sections"]["zfs_vdevs"]["ressources"] is None
+    assert "zpool-status" not in ordre and not trace.recherches and "confidentiel" not in repr(resultat)
+    assert not stockage_processus._VERROU_ZFS.locked()
+
+
+def test_violation_smart_conserve_premier_disque(inventaire, trois_identites, borne):
+    simulation, trace, _ = inventaire(lignes=[disque(), disque("sdb", "8:16")], reponses=[
+        {"document": enveloppe(_VERSION)}, {"document": rapport(temperature={"current": 23})},
+        {"document": rapport(arguments=(*_ATA[:-1], "/dev/sdb"))},
+    ])
+    lire = borne.acquerir_borne
+
+    def interrompre(*args, **options):
+        if len(trace.appels) == 3:
+            raise OSError("confidentiel")
+        return lire(*args, **options)
+
+    borne.acquerir_borne = interrompre
+    resultat = observer(simulation)
+    couverture(resultat, (2, 2, 2, 1), "limitee", {"collecte_empechee"})
+    assert index_blocs(resultat)["8:0"]["smart"]["temperature_celsius"]["valeur"] == 23
+    assert resultat["statut"] == "partielle" and "confidentiel" not in repr(resultat)
+    assert any(d["code"] == "violation_fournisseur_smart" for d in resultat["diagnostics"])
+    assert not any(d["code"] == "acquisition_interdite" for d in resultat["diagnostics"])
+    assert all(p.stdout.ferme and p.stderr.ferme for p in trace.processus)
+
+
+@pytest.mark.parametrize("module,fonction,noms", [
+    (stockage_blocs, "_collecter_lsblk", ("blocs",)),
+    (stockage_montages, "_collecter_findmnt", ("montages", "systemes_fichiers")),
+    (stockage_zfs_topologie, "_collecter_sous_verrou", ("zfs_vdevs",)),
+])
+@pytest.mark.parametrize("inconnu", [False, True])
+def test_retour_invalide_avant_projection(inventaire, monkeypatch, module, fonction, noms, inconnu):
+    _, _, ordre = inventaire(mesures=True)
+    lire = getattr(module, fonction)
+
+    def invalider(*, budget):
+        rapport = lire(budget=budget)
+        budget.signaler_violation(volume_inconnu=inconnu)
+        return rapport
+
+    monkeypatch.setattr(module, fonction, invalider)
+    resultat = stockage_local.etat_stockage_local()
+    sections = resultat["sections"]
+    for nom in noms:
+        assert sections[nom]["etat"] == "indisponible" and sections[nom]["ressources"] is None
+        assert sections[nom]["couverture"] == "inconnue"
+        assert sum(d["section"] == nom and d["code"] == "acquisition_interdite"
+                   for d in resultat["diagnostics"]) == 1
+    assert resultat["statut"] == ("indisponible" if module is stockage_blocs else "partielle")
+    if module is stockage_zfs_topologie:
+        assert sections["zfs_pools"]["ressources"] == sections["zfs_datasets"]["ressources"] == []
+    else:
+        assert "fstatvfs" not in ordre
+
+
+@pytest.mark.parametrize("smart", [False, True])
+def test_interdiction_apres_derniere_famille_validee(inventaire, monkeypatch, smart):
+    simulation, _, _ = inventaire(reponses=[
+        {"document": enveloppe(_VERSION)}, {"document": rapport(temperature={"current": 23})},
+    ])
+    module = stockage_local if smart else stockage_local.stockage_zfs_assemblage
+    nom = "assembler_smart" if smart else "_inventaire_zfs"
+    collecter = getattr(module, nom)
+
+    def terminer(*args, budget):
+        resultat = collecter(*args, budget=budget)
+        budget.signaler_violation(volume_inconnu=True)
+        return resultat
+
+    monkeypatch.setattr(module, nom, terminer)
+    resultat = observer(simulation) if smart else stockage_local.etat_stockage_local()
+    assert resultat["statut"] == "partielle"
+    assert resultat["sections"]["zfs_vdevs"]["etat"] == "connu"
+    assert [d for d in resultat["diagnostics"] if d["code"] == "acquisition_interdite"] == [
+        {"section": "blocs" if smart else "zfs_vdevs", "code": "acquisition_interdite", "niveau": "erreur"},
+    ]
+    if smart:
+        couverture(resultat, (1, 1, 1, 1), "complete")
+        assert index_blocs(resultat)["8:0"]["smart"]["temperature_celsius"]["valeur"] == 23
+
+
+def test_expiration_apres_derniere_acquisition(inventaire):
+    inventaire(duree_historique=19)
+    assert stockage_local.etat_stockage_local()["statut"] == "complete"

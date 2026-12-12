@@ -9,7 +9,7 @@ from graphlib import CycleError, TopologicalSorter
 from .json_strict import refuser_constante
 from .stockage_budget import BudgetStockage, _instant, _somme_inferieure
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection, RegleTaux
-from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information
+from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information, _rapport_avec_budget
 from .stockage_processus import _DELAI, _REPERTOIRES_SYSTEME, _VERROU_LVM, _executer_processus, _famille_disponible, _objet_json
 
 
@@ -115,7 +115,7 @@ def _rapports_lvm(*, budget: BudgetStockage | None = None):
         for genre in _COMMANDES_LVM:
             if budget is not None:
                 # Sous le même verrou, le lanceur vérifie le résiduel puis la racine à chaque commande.
-                rapports[genre] = _lire_rapport_lvm(genre, budget=budget)
+                rapports[genre] = _rapport_avec_budget(budget, _lire_rapport_lvm, genre)
             elif _famille_disponible("lvm"):
                 rapports[genre] = _lire_rapport_lvm(genre)
             else:

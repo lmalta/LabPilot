@@ -258,7 +258,10 @@ def _lire_flux(processus, echeance, plafond=_PLAFOND, budget=None, delai="delai_
                         return None, None, "budget_global_volume_epuise"
                 bloc = os.read(cle.fd, taille)
                 if budget is not None:
-                    budget.consommer(len(bloc))
+                    # Les octets déjà acquis restent dus si le compteur est fiable.
+                    if budget.compteur_fiable:
+                        budget.consommer(len(bloc))
+                    budget.verifier_integrite()
                     if _reste(echeance, budget) <= 0:
                         return None, None, delai
                 if not bloc:

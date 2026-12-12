@@ -203,9 +203,9 @@ def donnees_stockage():
 
 
 def _simuler_montages(donnees_stockage, monkeypatch, lignes, *, sonde=None, diagnostic=None, blocs=None):
-    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda: ([donnees_stockage.bloc()] if blocs is None else blocs, None))
-    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda: (lignes, diagnostic))
-    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda: dict.fromkeys(("pv", "vg", "lv"), ([], None)))
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc()] if blocs is None else blocs, None))
+    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda *, budget: (lignes, diagnostic))
+    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda *, budget: dict.fromkeys(("pv", "vg", "lv"), ([], None)))
     if sonde is not None:
         monkeypatch.setattr(stockage_montages, "_mesurer_montage", sonde)
     return stockage_local.etat_stockage_local()

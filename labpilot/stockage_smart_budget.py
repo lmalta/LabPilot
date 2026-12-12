@@ -123,9 +123,12 @@ class BudgetSmart:
             if type(resultat) is not LecturePassive or type(resultat.octets) is not bytes:
                 self.violation("Résultat passif invalide.", volume_inconnu=True)
             taille = len(resultat.octets)
+            if not self.racine.compteur_fiable:
+                self.racine.verifier_integrite()
             if taille > self.racine.octets_restants:
                 self.violation("Plafond global violé par le fournisseur.", volume_inconnu=True)
             self.racine.consommer(taille)
+            self.racine.verifier_integrite()
             etat = resultat.etat
             if (taille > limite or type(etat) is not str or etat not in ("complet", "tronque", "erreur", "absent")
                     or (etat == "absent" and taille)):

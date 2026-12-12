@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from .stockage_budget import BudgetStockage
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource
 from .stockage_contrats import RegleChamp, RegleDiagnostic, RegleRelation, RegleSection
-from .stockage_linux_commun import BlocObserve, _ANCRAGE, _INACTIF, _information
+from .stockage_linux_commun import BlocObserve, _ANCRAGE, _INACTIF, _information, _rapport_avec_budget
 from .stockage_processus import _REPERTOIRES_SYSTEME, _VERROU_LSBLK, _executer_inventaire, _famille_disponible
 
 
@@ -283,7 +283,7 @@ def _observations_internes(occurrences, blocs, parents, non_resolus, incertains,
 
 def _observer_blocs(*, inclure_observations=False, budget: BudgetStockage | None = None):
     """Avec la racine Linux, conserver les codes de budget pour traduction avant projection publique."""
-    lignes, diagnostic = _collecter_lsblk() if budget is None else _collecter_lsblk(budget=budget)
+    lignes, diagnostic = _collecter_lsblk() if budget is None else _rapport_avec_budget(budget, _collecter_lsblk)
     observations = ()
     codes = {diagnostic} if diagnostic else set()
     diagnostics_ressources = []

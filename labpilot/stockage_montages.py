@@ -9,9 +9,9 @@ from graphlib import CycleError, TopologicalSorter
 
 from .json_strict import refuser_constante
 from .stockage_blocs import _IDENTIFIANT, _identifiant_bloc, _nom
-from .stockage_budget import BudgetStockage, _fin, _instant, _somme_inferieure
+from .stockage_budget import AcquisitionInterdite, BudgetStockage, _fin, _instant, _somme_inferieure
 from .stockage_contrats import CAPACITE_MAX, FormatIdentifiant, ProfilRessource, RegleChamp, RegleDiagnostic, RegleRelation, RegleSection, RegleTaux
-from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information
+from .stockage_linux_commun import _ANCRAGE, _INACTIF, _INACTIFS, _identite_locale, _information, _rapport_avec_budget
 from .stockage_processus import (
     _DELAI_NETTOYAGE, _REPERTOIRES_SYSTEME, _VERROU_FINDMNT, _VERROU_MESURES, _executer_inventaire,
     _executer_processus, _famille_disponible, _objet_json,
@@ -360,6 +360,7 @@ def _normaliser_mesure(compteurs):
 
 def _refus_mesure(budget, fin_locale, debut):
     """Comparer les limites originales. À égalité la racine prime."""
+    budget.verifier_integrite()
     globale = budget.echeance <= fin_locale
     reste = _somme_inferieure(min(budget.echeance, fin_locale), -debut)
     temps = "budget_global_temps_epuise" if globale else "mesure_budget_epuise"
@@ -388,6 +389,8 @@ def _mesures_systemes(groupes, *, budget: BudgetStockage | None = None):
         for index, (cle, montage) in enumerate(candidats):
             if budget is None:
                 debut = horloge()
+            else:
+                budget.verifier_integrite()
             if not _famille_disponible("fstatvfs"):
                 code = "mesure_processus_residuel"
             elif index >= _MAX_MESURES:
@@ -396,7 +399,7 @@ def _mesures_systemes(groupes, *, budget: BudgetStockage | None = None):
                 debut = _instant(horloge())
                 code = _refus_mesure(budget, fin_locale, debut)
                 if code is None:
-                    mesures[cle] = _mesurer_montage(montage, _fin(debut, _DELAI_MESURE), budget=budget)
+                    mesures[cle] = _rapport_avec_budget(budget, _mesurer_montage, montage, _fin(debut, _DELAI_MESURE))
                     continue
             elif fin_locale - debut < _DELAI_MESURE + _DELAI_NETTOYAGE:
                 code = "mesure_budget_epuise"
@@ -404,6 +407,12 @@ def _mesures_systemes(groupes, *, budget: BudgetStockage | None = None):
                 mesures[cle] = _mesurer_montage(montage, debut + _DELAI_MESURE)
                 continue
             mesures[cle] = None, code
+    except AcquisitionInterdite:
+        if budget is None:
+            raise
+        budget.signaler_violation(volume_inconnu=False)
+        for cle, _ in candidats:
+            mesures.setdefault(cle, (None, "acquisition_interdite"))
     finally:
         _VERROU_MESURES.release()
     return mesures
@@ -459,7 +468,7 @@ def _ressource_fs(groupe, resultat_mesure):
 
 def _inventaire_montages(blocs, *, budget: BudgetStockage | None = None):
     """Les causes internes de budget devront être traduites avant projection publique."""
-    lignes, diagnostic = _collecter_findmnt() if budget is None else _collecter_findmnt(budget=budget)
+    lignes, diagnostic = _collecter_findmnt() if budget is None else _rapport_avec_budget(budget, _collecter_findmnt)
     noms_sections = ("montages", "systemes_fichiers")
     diagnostics = [{"section": nom, "code": diagnostic} for nom in noms_sections] if diagnostic else []
     if lignes is None:

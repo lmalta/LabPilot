@@ -1,12 +1,14 @@
 """Orchestration des collecteurs du stockage Linux visible par LabPilot."""
 
+from inspect import getattr_static
 from time import monotonic
 from types import MappingProxyType
 
 from . import stockage_blocs, stockage_lvm, stockage_montages, stockage_zfs_assemblage
+from .stockage_budget import AcquisitionInterdite, BudgetStockage
 from .stockage_contrats import _DIAGNOSTICS as _DIAGNOSTICS_CONTRAT
-from .stockage_contrats import FormatIdentifiant, ProfilCollecte, construire_resultat_stockage
-from .stockage_linux_commun import _ANCRAGE, _DIAGNOSTICS_EXECUTION
+from .stockage_contrats import FormatIdentifiant, ProfilCollecte, RegleDiagnostic, construire_resultat_stockage
+from .stockage_linux_commun import _ANCRAGE, _DIAGNOSTICS_EXECUTION, _InterdictionAvecCause
 from .stockage_smart_assemblage import SimulationSmart, assembler_smart, profil_avec_smart
 
 
@@ -46,15 +48,110 @@ def _composer_profil(*collecteurs, diagnostics_assemblage=None):
     return profil, MappingProxyType(demande)
 
 
+_DIAGNOSTICS_BUDGET = dict.fromkeys((
+    "budget_global_temps_epuise", "budget_global_volume_epuise", "reserve_nettoyage_insuffisante",
+), RegleDiagnostic("erreur", True))
+_RESIDUELS = {
+    **dict.fromkeys(stockage_lvm._SECTIONS, "processus_lvm_residuel"),
+    **{c._SECTION: "processus_zfs_residuel" for c in stockage_zfs_assemblage._COLLECTEURS},
+}
+
 _PROFIL_BLOCS, _DEMANDE_BLOCS = _composer_profil(stockage_blocs)
 _PROFIL_LOCAL, _DEMANDE_LOCALE = _composer_profil(
     stockage_blocs, stockage_montages, stockage_lvm, *stockage_zfs_assemblage._COLLECTEURS,
-    diagnostics_assemblage=stockage_zfs_assemblage._DIAGNOSTICS,
+    diagnostics_assemblage=_fusionner_definitions(
+        "le diagnostic", stockage_zfs_assemblage._DIAGNOSTICS, _DIAGNOSTICS_BUDGET,
+        {"acquisition_interdite": RegleDiagnostic("erreur", True, {"section", "ressource"})},
+    ),
 )
 
 
 _PROFIL_LOCAL_SMART = profil_avec_smart(_PROFIL_LOCAL)
-_BUDGET_STOCKAGE = 18.0
+
+# Ces erreurs du lanceur perdent leur cible disque lors de la projection en section.
+_ERREURS_SMART_SECTION = {"format_non_supporte", "delai_depasse", "sortie_trop_grande", "echec_commande"}
+
+
+def _diagnostics_publics(sections, diagnostics, smart=()):
+    """Traduire les causes observées sans déduire une erreur du solde final."""
+    resultat = []
+    globaux = set()
+    origines = {}
+
+    def verifier(diagnostic):
+        if (type(diagnostic) is not dict or type(diagnostic.get("section")) is not str
+                or type(diagnostic.get("code")) is not str):
+            raise ValueError("Diagnostic de stockage invalide.")
+        if "ressource" in diagnostic:
+            cible = diagnostic["ressource"]
+            if type(cible) is not dict or any(type(v) is not str for v in cible.values()):
+                raise ValueError("Cible de diagnostic invalide.")
+
+    def ajouter(diagnostic, origine):
+        section, code = diagnostic["section"], diagnostic["code"]
+        cle = None
+        if diagnostic.keys() == {"section", "code"}:
+            if code in _DIAGNOSTICS_BUDGET:
+                if (section, code) in globaux:
+                    return
+                globaux.add((section, code))
+            elif section == "blocs" and (code in _ERREURS_SMART_SECTION or code == "smart_budget_collecte"):
+                # L'expiration locale peut aussi être signalée par le bilan SMART.
+                cle = section, code
+        elif (section == "systemes_fichiers" and code == "mesure_budget_epuise"
+              and diagnostic.keys() == {"section", "code", "ressource"}):
+            # Plusieurs refus de budget peuvent concerner la même sonde.
+            cle = section, code, frozenset(diagnostic["ressource"].items())
+        if cle is not None:
+            # Seules les origines distinctes qui convergent sont consolidées.
+            # Un doublon de même origine doit encore être refusé par le contrat.
+            sources = origines.setdefault(cle, set())
+            collision = bool(sources) and origine not in sources
+            sources.add(origine)
+            if collision:
+                return
+        resultat.append(diagnostic)
+
+    for diagnostic in diagnostics:
+        interdiction = type(diagnostic) is dict and isinstance(diagnostic.get("code"), _InterdictionAvecCause)
+        if interdiction:
+            diagnostic = {**diagnostic, "code": diagnostic["code"].cause}
+        verifier(diagnostic)
+        section, code = diagnostic["section"], diagnostic["code"]
+        if (interdiction or code == "acquisition_interdite") and "ressource" in diagnostic and section != "systemes_fichiers":
+            raise ValueError("Cible d'interdiction invalide.")
+        if interdiction:
+            ajouter({**diagnostic, "code": "acquisition_interdite"}, "acquisition_interdite")
+        if code == "processus_residuel" and section in _RESIDUELS:
+            diagnostic = {**diagnostic, "code": _RESIDUELS[section]}
+        elif section == "systemes_fichiers" and "ressource" in diagnostic:
+            if code in _DIAGNOSTICS_BUDGET:
+                ajouter({"section": section, "code": code}, code)
+            if code in _DIAGNOSTICS_BUDGET or code == "mesure_reserve_insuffisante":
+                diagnostic = {**diagnostic, "code": "mesure_budget_epuise"}
+        ajouter(diagnostic, code)
+
+    for diagnostic in smart:
+        verifier(diagnostic)
+        code = diagnostic["code"]
+        origine = code
+        if diagnostic["section"] != "blocs" or code == "acquisition_interdite":
+            raise ValueError("Section SMART invalide.")
+        if code == "processus_residuel":
+            diagnostic = {**diagnostic, "code": "processus_smart_residuel"}
+        elif code in _DIAGNOSTICS_BUDGET or code in _ERREURS_SMART_SECTION or code == "budget_epuise":
+            # Ces causes ont une cible publique de section. Vérifier la cible interne avant retrait.
+            if "ressource" in diagnostic and not any(
+                bloc["identite"] == diagnostic["ressource"] for bloc in sections["blocs"]["ressources"] or []
+            ):
+                raise ValueError("Cible SMART invalide.")
+            diagnostic = diagnostic.copy()
+            if "ressource" in diagnostic:
+                origine = code, frozenset(diagnostic.pop("ressource").items())
+            if code == "budget_epuise":
+                diagnostic["code"] = "smart_budget_collecte"
+        ajouter(diagnostic, origine)
+    return resultat
 
 
 def etat_blocs_locaux() -> dict:
@@ -76,30 +173,66 @@ def _etat_stockage_local_simule(*, smart_demande=False, simulation_smart: Simula
         return etat_stockage_local()
     if type(simulation_smart) is not SimulationSmart or simulation_smart.autorisee is not True:
         raise ValueError("Simulation SMART non autorisée.")
-    if not callable(simulation_smart.executer_processus) or not callable(simulation_smart.lire_indice_hote):
+    fournisseurs = (simulation_smart.acces_sysfs, simulation_smart.lire_indice_hote)
+    if not callable(simulation_smart.executer_processus) or not all(
+        callable(getattr_static(fournisseur, "acquerir_borne", None)) for fournisseur in fournisseurs
+    ):
         raise ValueError("Dépendances de simulation SMART manquantes.")
     return _etat_stockage_local(simulation_smart)
 
 
 def _etat_stockage_local(simulation_smart=None):
-    if simulation_smart is None:
-        sections, diagnostics = stockage_blocs._inventaire_blocs()
-    else:
-        heure_limite = monotonic() + _BUDGET_STOCKAGE
-        sections, diagnostics, observations = stockage_blocs._observer_blocs(inclure_observations=True)
-    blocs = {bloc["identite"]["identifiant_natif"]: bloc for bloc in sections["blocs"]["ressources"] or []}
-    montages, diagnostics_montages = stockage_montages._inventaire_montages(blocs)
-    lvm, diagnostics_lvm = stockage_lvm._inventaire_lvm(blocs)
-    zfs, diagnostics_zfs = stockage_zfs_assemblage._inventaire_zfs()
-    profil = _PROFIL_LOCAL
+    budget = BudgetStockage.creer(horloge=monotonic)
+    sections, diagnostics, observations = {}, [], ()
+    profil = _PROFIL_LOCAL_SMART if simulation_smart is not None else _PROFIL_LOCAL
     couverture_smart = None
-    if simulation_smart is not None:
-        profil = _PROFIL_LOCAL_SMART
-        couverture_smart, diagnostics_smart = assembler_smart(
-            sections["blocs"], blocs, observations, simulation_smart, heure_limite=heure_limite, horloge=monotonic,
-        )
-        diagnostics = diagnostics + diagnostics_smart
+    diagnostics_smart = []
+    try:
+        budget.verifier_integrite()
+        if simulation_smart is None:
+            sections, diagnostics = stockage_blocs._inventaire_blocs(budget=budget)
+        else:
+            sections, diagnostics, observations = stockage_blocs._observer_blocs(inclure_observations=True, budget=budget)
+        blocs = {bloc["identite"]["identifiant_natif"]: bloc for bloc in sections["blocs"]["ressources"] or []}
+        for collecter, args in (
+            (stockage_montages._inventaire_montages, (blocs,)),
+            (stockage_lvm._inventaire_lvm, (blocs,)),
+            (stockage_zfs_assemblage._inventaire_zfs, ()),
+        ):
+            budget.verifier_integrite()
+            inventaire, causes = collecter(*args, budget=budget)
+            sections.update(inventaire)
+            diagnostics.extend(causes)
+        if simulation_smart is not None:
+            budget.verifier_integrite()
+            couverture_smart, diagnostics_smart = assembler_smart(
+                sections["blocs"], blocs, observations, simulation_smart, budget=budget,
+            )
+    except AcquisitionInterdite:
+        budget.signaler_violation(volume_inconnu=False)
+        for nom in _DEMANDE_LOCALE.keys() - sections.keys():
+            sections[nom] = {"etat": "indisponible", "ressources": None, "nombre_rejets": 0, "couverture": "inconnue"}
+            diagnostics.append({"section": nom, "code": "acquisition_interdite"})
+        if simulation_smart is not None:
+            candidats = sum(b.type_natif in {"disk", None} for b in observations)
+            inventaire = sections["blocs"]
+            vide = not candidats and inventaire["etat"] == "connu" and inventaire["couverture"] == "complete"
+            if candidats:
+                diagnostics.append({"section": "blocs", "code": "acquisition_interdite"})
+            couverture_smart = {
+                "candidats": candidats, "eligibles": 0, "tentatives": 0, "observations_exploitables": 0,
+                "couverture": "complete" if vide else "inconnue",
+                "motifs": [] if vide else ["eligibilite_indeterminee"],
+            }
+    diagnostics = _diagnostics_publics(sections, diagnostics, diagnostics_smart)
+    # Un retour normal de la dernière famille peut suivre une interdiction tardive.
+    # Ne pas réévaluer les échéances, le volume ni les observations déjà validées.
+    try:
+        budget.verifier_integrite()
+    except AcquisitionInterdite:
+        if not any(d["code"] in {"acquisition_interdite", "violation_fournisseur_smart"} for d in diagnostics):
+            section = "blocs" if simulation_smart is not None else "zfs_vdevs"
+            diagnostics.append({"section": section, "code": "acquisition_interdite"})
     return construire_resultat_stockage(
-        profil, dict(_PERIMETRE), _DEMANDE_LOCALE, {**sections, **montages, **lvm, **zfs},
-        diagnostics + diagnostics_montages + diagnostics_lvm + diagnostics_zfs, couverture_smart=couverture_smart,
+        profil, dict(_PERIMETRE), _DEMANDE_LOCALE, sections, diagnostics, couverture_smart=couverture_smart,
     )

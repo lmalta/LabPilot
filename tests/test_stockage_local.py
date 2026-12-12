@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from labpilot import stockage_blocs, stockage_local, stockage_lvm, stockage_montages
+from labpilot.stockage_budget import AcquisitionInterdite, BudgetStockage
 from labpilot.stockage_contrats import ProfilRessource, RegleDiagnostic, RegleSection
 
 
@@ -57,7 +58,8 @@ def test_sorties_publiques_identiques_a_la_reference(
     appels = []
 
     def simuler(nom, valeur):
-        def repondre(*_):
+        def repondre(*_, budget=None):
+            assert (budget is None) == (not appels)
             appels.append(nom)
             return valeur
 
@@ -100,3 +102,296 @@ def test_composition_refuse_les_collisions(attribut, definition):
     contribution[attribut] = definition
     with pytest.raises(ValueError, match="Définitions contradictoires"):
         stockage_local._composer_profil(stockage_blocs, SimpleNamespace(**contribution))
+
+
+def test_traduction_par_famille_et_section():
+    temps = "budget_global_temps_epuise"
+    volume = "budget_global_volume_epuise"
+    causes = [
+        {"section": section, "code": code} for section, code in (
+            ("lvm_vg", "processus_residuel"), ("zfs_vdevs", "processus_residuel"),
+            ("lvm_pv", temps), ("lvm_pv", volume), ("lvm_pv", temps), ("zfs_pools", temps),
+        )
+    ]
+    assert stockage_local._diagnostics_publics({}, causes) == [
+        {"section": "lvm_vg", "code": "processus_lvm_residuel"},
+        {"section": "zfs_vdevs", "code": "processus_zfs_residuel"},
+        {"section": "lvm_pv", "code": temps}, {"section": "lvm_pv", "code": volume},
+        {"section": "zfs_pools", "code": temps},
+    ]
+
+
+@pytest.mark.parametrize("code", [
+    "budget_global_volume_epuise", "reserve_nettoyage_insuffisante", "mesure_reserve_insuffisante",
+])
+def test_mesures_conservent_les_cibles(simuler_montages_stockage, donnees_stockage, code):
+    from test_stockage_montages import montage
+
+    resultat = simuler_montages_stockage(
+        [montage(), montage(43, appareil="8:16", cible="/data", source="/dev/sdb")],
+        blocs=[donnees_stockage.bloc(), donnees_stockage.bloc("sdb", "8:16")],
+        sonde=lambda *_, budget: (None, code),
+    )
+    assert resultat["statut"] == "partielle"
+    assert resultat["sections"]["systemes_fichiers"]["couverture"] == "complete"
+    diagnostics = resultat["diagnostics"]
+    cibles = [d["ressource"] for d in diagnostics if d["code"] == "mesure_budget_epuise"]
+    assert len(cibles) == 2 and cibles[0] != cibles[1]
+    globaux = [d for d in diagnostics if d["code"] == code]
+    if code == "mesure_reserve_insuffisante":
+        assert not globaux
+    else:
+        assert globaux == [{"section": "systemes_fichiers", "code": code, "niveau": "erreur"}]
+
+
+def test_code_inconnu_reste_refuse(simuler_montages_stockage):
+    with pytest.raises(ValueError, match="Code de stockage invalide"):
+        simuler_montages_stockage(None, diagnostic="budget_inconnu")
+
+
+def test_causes_simultanees_sur_la_meme_mesure():
+    cible = {"section": "systemes_fichiers", "ressource": {"identifiant_natif": "8:0"}}
+    causes = ["budget_global_temps_epuise", "budget_global_volume_epuise"]
+    resultat = stockage_local._diagnostics_publics({}, [{**cible, "code": code} for code in causes])
+    assert [d["code"] for d in resultat if "ressource" not in d] == causes
+    assert [d for d in resultat if "ressource" in d] == [{**cible, "code": "mesure_budget_epuise"}]
+
+
+def test_cible_smart_invalide_non_effacee():
+    diagnostic = {"section": "blocs", "code": "budget_epuise", "ressource": {"identifiant_natif": "8:0"}}
+    with pytest.raises(ValueError, match="Cible SMART invalide"):
+        stockage_local._diagnostics_publics({"blocs": {"ressources": []}}, [], [diagnostic])
+
+
+@pytest.mark.parametrize("code", ["outil_absent", "echec_commande"])
+def test_doublon_historique_refuse_par_le_contrat(monkeypatch, simuler_montages_stockage, code):
+    inventaire = stockage_blocs._inventaire_blocs
+
+    def doubler(*, budget):
+        sections, diagnostics = inventaire(budget=budget)
+        return sections, diagnostics + [{"section": "blocs", "code": code}] * 2
+
+    monkeypatch.setattr(stockage_blocs, "_inventaire_blocs", doubler)
+    with pytest.raises(ValueError, match="Diagnostic de stockage dupliqué"):
+        simuler_montages_stockage([])
+
+
+def test_collisions_smart_limitees_aux_origines_distinctes():
+    blocs = [{"identite": {"identifiant_natif": nom}} for nom in ("8:0", "8:16")]
+    sections = {"blocs": {"ressources": blocs}}
+    erreur = {"section": "blocs", "code": "echec_commande"}
+    bilan = {"section": "blocs", "code": "smart_budget_collecte"}
+    causes = [{**erreur, "ressource": bloc["identite"]} for bloc in blocs]
+    expiration = {"section": "blocs", "code": "budget_epuise"}
+    traduire = stockage_local._diagnostics_publics
+    assert traduire(sections, [], [*causes, expiration, bilan]) == [erreur, bilan]
+    assert traduire(sections, [], [*causes, causes[1]]) == [erreur, erreur]
+    assert traduire(sections, [], [bilan, expiration, bilan]) == [bilan, bilan]
+
+
+@pytest.fixture
+def surveiller_compteur(monkeypatch):
+    debiter = BudgetStockage.consommer
+
+    def consommer(budget, nombre):
+        assert budget.compteur_fiable, "Débit sur un compteur invalidé"
+        debiter(budget, nombre)
+
+    monkeypatch.setattr(BudgetStockage, "consommer", consommer)
+    for nom in ("octets_consommes", "octets_restants"):
+        getter = getattr(BudgetStockage, nom).fget
+
+        def lire(budget, getter=getter):
+            assert budget.compteur_fiable, "Consultation d'un compteur invalidé"
+            return getter(budget)
+
+        monkeypatch.setattr(BudgetStockage, nom, property(lire))
+
+
+@pytest.mark.parametrize("inconnu", [False, True])
+def test_interdiction_initiale_et_invocation_independante(
+    monkeypatch, surveiller_compteur, simuler_montages_stockage, inconnu,
+):
+    creer = BudgetStockage.creer
+    racines = []
+
+    def demarrer(**options):
+        budget = creer(**options)
+        if not racines:
+            budget.signaler_violation(volume_inconnu=inconnu)
+        racines.append(budget)
+        return budget
+
+    monkeypatch.setattr(BudgetStockage, "creer", staticmethod(demarrer))
+    resultat = stockage_local.etat_stockage_local()
+    assert resultat["statut"] == "indisponible"
+    assert all(s["ressources"] is None and s["couverture"] == "inconnue" for s in resultat["sections"].values())
+    assert {d["code"] for d in resultat["diagnostics"]} == {"acquisition_interdite", "couverture_non_etablie"}
+    assert racines[0].compteur_fiable is not inconnu
+    assert simuler_montages_stockage([])["statut"] == "complete"
+    assert len(racines) == 2 and racines[0] is not racines[1]
+
+
+def test_interruption_mesures_fs(simuler_montages_stockage, donnees_stockage, surveiller_compteur):
+    from test_stockage_montages import compteurs_fs, montage
+
+    appels = []
+
+    def mesurer(montage, echeance, *, budget):
+        appels.append(montage)
+        if len(appels) == 1:
+            return compteurs_fs(), None
+        budget.signaler_violation(volume_inconnu=True)
+        raise AcquisitionInterdite("confidentiel")
+
+    resultat = simuler_montages_stockage(
+        [montage(), montage(43, appareil="8:16", cible="/b", source="/dev/sdb"),
+         montage(44, appareil="8:32", cible="/c", source="/dev/sdc")],
+        blocs=[donnees_stockage.bloc(n, m) for n, m in (("sda", "8:0"), ("sdb", "8:16"), ("sdc", "8:32"))],
+        sonde=mesurer,
+    )
+    fs = resultat["sections"]["systemes_fichiers"]
+    assert len(appels) == 2 and fs["couverture"] == "complete"
+    assert sum(r["metriques"]["inodes_totaux"]["valeur"] == "1000" for r in fs["ressources"]) == 1
+    assert sum(d["code"] == "acquisition_interdite" and "ressource" in d for d in resultat["diagnostics"]) == 2
+    assert resultat["statut"] == "partielle" and "confidentiel" not in repr(resultat)
+    assert resultat["sections"]["lvm_pv"]["ressources"] is None
+    assert not stockage_montages._VERROU_MESURES.locked()
+
+
+def test_interruption_lvm(monkeypatch, donnees_stockage, surveiller_compteur):
+    from test_stockage_lvm import pv_lvm
+
+    appels = []
+
+    def lire(genre, *, budget):
+        appels.append(genre)
+        if genre == "pv":
+            return [pv_lvm()], "avertissement_lvm"
+        budget.signaler_violation(volume_inconnu=True)
+        raise AcquisitionInterdite
+
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc()], None))
+    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda *, budget: ([], None))
+    monkeypatch.setattr(stockage_lvm, "_lire_rapport_lvm", lire)
+    resultat = stockage_local.etat_stockage_local()
+    sections = resultat["sections"]
+    assert appels == ["pv", "vg"] and sections["lvm_pv"]["ressources"]
+    assert sections["montages"]["ressources"] == []
+    assert "avertissement_lvm" in donnees_stockage.codes(resultat)
+    assert all(sections[n]["ressources"] is None for n in ("lvm_vg", "lvm_lv", "zfs_pools"))
+    assert not stockage_lvm._VERROU_LVM.locked()
+
+
+@pytest.mark.parametrize("exception", [AcquisitionInterdite, KeyboardInterrupt, SystemExit])
+def test_interruption_pendant_lecture_nettoie_le_processus(monkeypatch, simuler_processus_stockage, exception):
+    from labpilot import stockage_processus
+
+    enfant, appels, _ = simuler_processus_stockage(stdout=b"rapport")
+    lectures = []
+
+    def interrompre(fd, taille):
+        lectures.append(fd)
+        raise exception("confidentiel")
+
+    monkeypatch.setattr(stockage_processus.os, "read", interrompre)
+    if exception is AcquisitionInterdite:
+        resultat = stockage_local.etat_stockage_local()
+        assert resultat["statut"] == "indisponible" and "confidentiel" not in repr(resultat)
+    else:
+        with pytest.raises(exception):
+            stockage_local.etat_stockage_local()
+    assert len(lectures) == len(appels) == 1
+    assert enfant.stdout.ferme and enfant.stderr.ferme and enfant.termine
+    assert not stockage_processus._VERROU_LSBLK.locked()
+
+
+@pytest.mark.parametrize("inconnu", [False, True])
+def test_retour_de_lecture_apres_interdiction(monkeypatch, simuler_processus_stockage, surveiller_compteur, inconnu):
+    from labpilot import stockage_processus
+
+    budget = BudgetStockage.creer()
+    monkeypatch.setattr(BudgetStockage, "creer", staticmethod(lambda **kwargs: budget))
+    enfant, appels, _ = simuler_processus_stockage(stdout=b"rapport")
+    lire = stockage_processus.os.read
+
+    def invalider(fd, taille):
+        bloc = lire(fd, taille)
+        budget.signaler_violation(volume_inconnu=inconnu)
+        return bloc
+
+    monkeypatch.setattr(stockage_processus.os, "read", invalider)
+    resultat = stockage_local.etat_stockage_local()
+    assert len(appels) == 1 and enfant.stdout.ferme and enfant.stderr.ferme
+    assert resultat["statut"] == "indisponible" and budget.compteur_fiable is not inconnu
+    if not inconnu:
+        assert budget.octets_consommes == len(b"rapport")
+
+
+@pytest.mark.parametrize("inconnu", [False, True])
+def test_retour_passif_apres_interdiction(surveiller_compteur, inconnu):
+    from labpilot.stockage_smart_budget import BudgetSmart, LecturePassive
+
+    budget = BudgetStockage.creer()
+
+    def lire(operation, chemin, *, limite):
+        budget.signaler_violation(volume_inconnu=inconnu)
+        return LecturePassive(b"x", "complet")
+
+    with pytest.raises(AcquisitionInterdite):
+        BudgetSmart(racine=budget).acquerir(SimpleNamespace(acquerir_borne=lire), "hote", "simule", 1)
+    assert budget.compteur_fiable is not inconnu
+    if not inconnu:
+        assert budget.octets_consommes == 1
+
+
+def test_retour_lvm_invalide_conserve_pv_et_cause(monkeypatch, donnees_stockage, surveiller_compteur):
+    from test_stockage_lvm import pv_lvm, vg_lvm
+
+    appels = []
+
+    def lire(genre, *, budget):
+        appels.append(genre)
+        if genre == "pv":
+            return [pv_lvm()], None
+        budget.signaler_violation(volume_inconnu=True)
+        return [vg_lvm()], "avertissement_lvm"
+
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc()], None))
+    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda *, budget: ([], None))
+    monkeypatch.setattr(stockage_lvm, "_lire_rapport_lvm", lire)
+    resultat = stockage_local.etat_stockage_local()
+    assert appels == ["pv", "vg"] and resultat["sections"]["lvm_pv"]["ressources"]
+    assert resultat["sections"]["lvm_vg"]["ressources"] is None
+    assert {d["code"] for d in resultat["diagnostics"] if d["section"] == "lvm_vg"} == {
+        "avertissement_lvm", "acquisition_interdite", "couverture_non_etablie",
+    }
+
+
+@pytest.mark.parametrize("cause", [None, "mesure_echec"])
+def test_retour_sonde_invalide_conserve_mesure_precedente(simuler_montages_stockage, donnees_stockage, cause):
+    from test_stockage_montages import compteurs_fs, montage
+
+    appels = []
+
+    def mesurer(cible, echeance, *, budget):
+        appels.append(cible)
+        if len(appels) == 1:
+            return compteurs_fs(), None
+        budget.signaler_violation(volume_inconnu=False)
+        return compteurs_fs(f_files=9999), cause
+
+    resultat = simuler_montages_stockage(
+        [montage(), montage(43, appareil="8:16", cible="/b", source="/dev/sdb")],
+        blocs=[donnees_stockage.bloc(), donnees_stockage.bloc("sdb", "8:16")], sonde=mesurer,
+    )
+    fs = resultat["sections"]["systemes_fichiers"]
+    assert len(appels) == 2 and fs["couverture"] == "complete"
+    assert {r["metriques"]["inodes_totaux"]["valeur"] for r in fs["ressources"]} == {"1000", None}
+    causes = [d for d in resultat["diagnostics"] if d["section"] == "systemes_fichiers"]
+    attendus = {"acquisition_interdite", "information_indisponible"}
+    if cause:
+        attendus.add(cause)
+    assert {d["code"] for d in causes} == attendus
+    cible, = [r["identite"] for r in fs["ressources"] if r["metriques"]["inodes_totaux"]["valeur"] is None]
+    assert all(d["ressource"] == cible for d in causes)

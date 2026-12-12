@@ -42,9 +42,9 @@ def lv_lvm(numero=20, nom="volume", vg=10, **champs):
 
 def inventaire_lvm(donnees_stockage, monkeypatch, *, pv=(), vg=(), lv=(), erreurs=None, blocs=None):
     rapports = {"pv": (list(pv), None), "vg": (list(vg), None), "lv": (list(lv), None), **(erreurs or {})}
-    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda: rapports)
-    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda: ([donnees_stockage.bloc()] if blocs is None else blocs, None))
-    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda: ([], None))
+    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda *, budget: rapports)
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc()] if blocs is None else blocs, None))
+    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda *, budget: ([], None))
     return stockage_local.etat_stockage_local()
 
 

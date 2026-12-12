@@ -30,6 +30,8 @@ _DIAGNOSTICS = {
     "smart_bloc_indetermine": RegleDiagnostic("limitation", True, {"ressource"}),
     "smart_budget_eligibilite": RegleDiagnostic("limitation", True),
     "smart_budget_collecte": RegleDiagnostic("limitation", True),
+    "violation_fournisseur_smart": RegleDiagnostic("erreur", True, {"section", "ressource"}),
+    "processus_smart_residuel": RegleDiagnostic("limitation", True, {"section", "ressource"}),
 }
 _CODES_ELIGIBILITE = {
     EtatEligibilite.EXCLU: "smart_bloc_exclu",
@@ -51,6 +53,9 @@ class SimulationSmart:
 
 
 def profil_avec_smart(profil):
+    for code, regle in _DIAGNOSTICS.items():
+        if code in profil.diagnostics and profil.diagnostics[code] != regle:
+            raise ValueError("Définitions contradictoires pour un diagnostic SMART.")
     blocs = profil.sections["blocs"]
     methodes = {"smartctl_ata"}
     return replace(
@@ -93,7 +98,14 @@ def _lire_eligibles(eligibles, blocs, simulation, budget, diagnostics):
         executer_processus=simulation.executer_processus, attestation_physique=simulation.attestation_physique,
         budget=budget,
     )
-    for cible, cause in resultat.causes:
+    # Le contrôle de famille peut aussi refuser avant l'appel au lanceur.
+    causes = list(resultat.causes)
+    if resultat.code == CodeSmart.PROCESSUS_RESIDUEL:
+        causes.append((None, "processus_residuel"))
+    for identite, lecture in zip(eligibles, resultat.lectures):
+        if lecture.code == CodeSmart.PROCESSUS_RESIDUEL:
+            causes.append((identite.bloc.maj_min, "processus_residuel"))
+    for cible, cause in causes:
         diagnostic = {"section": "blocs", "code": cause}
         if cible is not None:
             diagnostic["ressource"] = blocs[cible]["identite"]

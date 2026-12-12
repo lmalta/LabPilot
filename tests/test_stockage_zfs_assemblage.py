@@ -39,9 +39,9 @@ def codes(resultat, section):
 
 @pytest.fixture
 def inventaire(monkeypatch, donnees_stockage, simuler_rapports_zfs):
-    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda: ([donnees_stockage.bloc(size=1000)], None))
-    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda: ([], None))
-    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda: dict.fromkeys(("pv", "vg", "lv"), ([], None)))
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc(size=1000)], None))
+    monkeypatch.setattr(stockage_montages, "_collecter_findmnt", lambda *, budget: ([], None))
+    monkeypatch.setattr(stockage_lvm, "_rapports_lvm", lambda *, budget: dict.fromkeys(("pv", "vg", "lv"), ([], None)))
 
     def collecter(pools=b"", datasets=b"", vdevs=None):
         rapports = (pools, datasets, rapport() if vdevs is None else vdevs)

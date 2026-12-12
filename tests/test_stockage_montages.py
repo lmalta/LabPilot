@@ -39,7 +39,7 @@ def test_findmnt_commande_fixe_et_donnees_de_l_espace_de_noms(simuler_processus_
 def test_capacites_inodes_taux_et_bind_mount_sans_double_comptage(simuler_montages_stockage, donnees_stockage):
     appels = []
 
-    def sonde(cible, echeance):
+    def sonde(cible, echeance, *, budget):
         appels.append(cible["id"])
         return compteurs_fs(f_frsize=2**53 + 1), None
 
@@ -140,7 +140,7 @@ def test_contradictions_et_parent_non_resolu_conservent_inventaire(simuler_monta
     ({"f_files": 0, "f_ffree": 0, "f_favail": 0}, "409600", "0", None),
 ])
 def test_validite_des_compteurs_et_conservation_partielle(simuler_montages_stockage, donnees_stockage, surcharges, capacite, inodes, diagnostic):
-    resultat = simuler_montages_stockage([montage()], sonde=lambda *_: (compteurs_fs(**surcharges), None))
+    resultat = simuler_montages_stockage([montage()], sonde=lambda *_, budget: (compteurs_fs(**surcharges), None))
     fs, = donnees_stockage.index_section(resultat, "systemes_fichiers").values()
     assert fs["capacites"]["capacite_totale_octets"]["valeur"] == capacite
     assert fs["metriques"]["inodes_totaux"]["valeur"] == inodes
@@ -149,7 +149,7 @@ def test_validite_des_compteurs_et_conservation_partielle(simuler_montages_stock
 
 @pytest.mark.parametrize("code", ["mesure_montage_divergent", "mesure_permissions_insuffisantes", "mesure_delai_depasse"])
 def test_echec_de_mesure_conserve_le_montage(simuler_montages_stockage, donnees_stockage, code):
-    resultat = simuler_montages_stockage([montage()], sonde=lambda *_: (None, code))
+    resultat = simuler_montages_stockage([montage()], sonde=lambda *_, budget: (None, code))
     assert code in donnees_stockage.codes(resultat) and resultat["statut"] == "partielle"
     fs, = donnees_stockage.index_section(resultat, "systemes_fichiers").values()
     assert fs["capacites"]["capacite_totale_octets"] == {"etat": "indisponible", "valeur": None}

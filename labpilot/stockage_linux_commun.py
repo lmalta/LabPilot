@@ -2,12 +2,35 @@
 
 from dataclasses import dataclass
 
+from .stockage_budget import AcquisitionInterdite
 from .stockage_contrats import RegleChamp, RegleDiagnostic
 
 
 _ANCRAGE = {"source": "linux_local", "equipement": "hote_labpilot"}
 
 _INACTIF = RegleChamp(False, frozenset({"non_demande"}))
+
+
+@dataclass(frozen=True)
+class _InterdictionAvecCause:
+    """Conserve le diagnostic initial dans les rapports à code unique."""
+
+    cause: str
+
+
+def _rapport_avec_budget(budget, lire, *args):
+    """Conserver les rapports précédents si une acquisition du lot est interdite."""
+    cause = None
+    try:
+        budget.verifier_integrite()
+        donnees, cause = lire(*args, budget=budget)
+        budget.verifier_integrite()
+        return donnees, cause
+    except AcquisitionInterdite:
+        budget.signaler_violation(volume_inconnu=False)
+        if cause is not None and cause != "acquisition_interdite":
+            return None, _InterdictionAvecCause(cause)
+        return None, "acquisition_interdite"
 
 
 @dataclass(frozen=True)
