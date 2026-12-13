@@ -1728,6 +1728,50 @@ Limites par inventaire, sans pagination serveur :
   monotone. Les contrôles entre opérations ne garantissent pas l’interruption
   d’un appel bloquant à l’échéance. Les observations déjà obtenues sont conservées.
 
+### Invités Proxmox VE visibles pour l’analyse des sauvegardes
+
+`labpilot.stockage.proxmox.inventaire_invites_sauvegardes_proxmox()` effectue
+un seul `GET /api2/json/cluster/resources?type=vm` via le transport HTTPS existant.
+Il conserve les VM QEMU et CT LXC démarrés ou arrêtés, sans interroger les stockages.
+Le [filtrage Proxmox](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm#L558-L603)
+limite la visibilité aux invités accessibles avec `VM.Audit` sur `/vms/{vmid}`.
+Sans `Pool.Audit` sur `/pool/{pool}`, l’appartenance peut être masquée.
+Un pool absent est signalé sans dégrader à lui seul la couverture des invités.
+Il ne permet jamais de conclure que l’invité est hors pool.
+
+Les listes `machines`, `templates` et `indetermines` sont triées par VMID.
+Chaque entrée contient le VMID, le type et quatre observations (nœud, état,
+indicateur de modèle et pool) qualifiées par `connu`, `absent`, `invalide` ou
+`non_demontre` (état Proxmox `unknown`). Malgré le [défaut du schéma](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm#L473-L479),
+[des statistiques manquantes](https://github.com/proxmox/pve-manager/blob/master/PVE/API2Tools.pm#L77-L96)
+peuvent laisser `template` absent. Un indicateur absent ou invalide laisse la
+classification indéterminée.
+
+Le résultat précise la provenance, la couverture, les diagnostics et les nombres
+d’observations examinées et rejetées. Une collecte complète, même vide, décrit
+uniquement la réponse visible par le compte. Les listes valent `null` si la
+collecte est indisponible ou si toutes les lignes ont été rejetées.
+Le budget indépendant limite le corps à 8 Mio avant décodage, avec un délai
+réseau de 10 secondes contrôlé aux points de vérification du transport.
+Seules les 10 000 premières lignes sont examinées. Toute troncature est signalée.
+Sur ce périmètre, les doublons normalisés identiques comptent une seule fois
+et les identités ambiguës ou contradictoires sont écartées. Le VMID reste
+local au cluster configuré et à cet instant, sans garantie de continuité historique.
+
+La provenance contient `debut_collecte_utc` avant construction du transport et
+`fin_collecte_utc` après normalisation, y compris en cas d’erreur. Ces instants
+UTC sont au format ISO 8601 avec six décimales et le suffixe `Z`. Si la fin
+précède le début, les deux valeurs sont conservées et le diagnostic
+`recul_horloge` signale un intervalle inutilisable pour comparer les collectes.
+La collecte devient partielle si elle était complète. Le budget réseau repose
+sur l’horloge monotone indépendante.
+
+Avant restitution, un contrôle local vérifie les champs autorisés, les types,
+les horodatages, l’unicité et la classification des invités, les compteurs et
+la cohérence des diagnostics avec la couverture. Une incohérence interne lève
+une `RuntimeError` sans données brutes. Les erreurs de collecte Proxmox restent
+des résultats structurés avec diagnostics.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
