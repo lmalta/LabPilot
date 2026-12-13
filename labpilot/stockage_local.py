@@ -161,7 +161,11 @@ def etat_blocs_locaux() -> dict:
 
 
 def etat_stockage_local() -> dict:
-    """Observe les blocs, les montages, les systèmes de fichiers, LVM et ZFS visibles par LabPilot."""
+    """Observe blocs, montages, systèmes de fichiers, LVM et ZFS sous un budget commun.
+
+    Chaque appel dispose de son propre budget. Les observations déjà validées
+    sont conservées si une acquisition ultérieure est refusée. SMART reste exclu.
+    """
     return _etat_stockage_local()
 
 
@@ -226,6 +230,7 @@ def _etat_stockage_local(simulation_smart=None):
             }
     diagnostics = _diagnostics_publics(sections, diagnostics, diagnostics_smart)
     # Un retour normal de la dernière famille peut suivre une interdiction tardive.
+    # Le rattachement de la violation à une section est une convention et ne prouve pas son origine.
     # Ne pas réévaluer les échéances, le volume ni les observations déjà validées.
     try:
         budget.verifier_integrite()

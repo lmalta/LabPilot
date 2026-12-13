@@ -1531,6 +1531,59 @@ contexte relève des phases ultérieures.
 
 ---
 
+## Budget global du stockage local
+
+Chaque appel Python à `etat_stockage_local()` crée un budget indépendant de
+**18 secondes et 8 Mio**. Les blocs, les montages, les mesures des systèmes de
+fichiers, LVM puis ZFS se partagent ce budget dans cet ordre. Aucune famille
+ne dispose d'un quota garanti. L’appel isolé à `etat_blocs_locaux()` reste
+hors de cet assemblage.
+
+### Décompte et limites
+
+- L’échéance est absolue et repose sur une horloge monotone. Une fenêtre
+  locale peut la raccourcir. Une commande dispose au maximum de 2 s de travail
+  et doit laisser 0,2 s pour le nettoyage. Les mesures de systèmes de fichiers
+  disposent ensemble de 3 s, avec au plus 12 sondes de 0,5 s chacune.
+- Les lectures de sortie standard et d’erreur partagent le même compteur.
+  Les octets lus restent débités même si le rapport est rejeté. Le plafond
+  unitaire est de 1 Mio par processus, réduit à 4 Kio pour une sonde
+  `fstatvfs`. L’octet de détection d’un dépassement compte aussi. Si le
+  dernier octet disponible est lu avant de constater la fin du flux, le
+  rapport est rejeté car son intégralité reste incertaine.
+- Le contrôle est coopératif. Un appel système bloquant, le nettoyage et
+  l’assemblage final peuvent porter la durée totale au-delà de 18 s.
+  Les 8 Mio ne plafonnent ni la mémoire utilisée ni la taille du JSON final.
+- **SMART reste en simulation uniquement.** L’entrée publique ne le demande
+  pas et omet `couverture_smart`. Le parcours interne exige une simulation
+  autorisée avec des fournisseurs injectés. Sa fenêtre de 4 s reste bornée
+  par l’échéance commune. Les lectures passives simulées et les sorties
+  simulées des commandes utilisent le même solde d’octets.
+
+### Lecture du résultat
+
+| Diagnostic | Signification |
+|---|---|
+| `budget_global_temps_epuise` | L’échéance globale de travail est atteinte ou le temps restant ne suffit plus à la sonde. |
+| `budget_global_volume_epuise` | Le solde commun ne permet plus la lecture requise. |
+| `reserve_nettoyage_insuffisante` | La réserve de nettoyage ne laisse plus de temps de travail. |
+| `mesure_budget_epuise` | Une mesure précise a été refusée. Une cause globale éventuelle figure aussi sur la section. |
+| `smart_budget_collecte` | Le budget a limité la collecte SMART simulée ou empêché de retenir un résultat. Les causes globales éventuelles figurent sur la section `blocs`. |
+| `acquisition_interdite` / `violation_fournisseur_smart` | Une violation bloque toute nouvelle acquisition pour cet appel. Le volume acquis peut être inconnu. |
+
+Une cause globale identique apparaît une seule fois par section concernée.
+En cas de violation tardive sans diagnostic préalable de violation, le
+rattachement à `zfs_vdevs` ou, en simulation SMART, à `blocs` est une
+convention. Il ne prouve pas l’origine de la violation.
+
+Les observations validées restent disponibles. Par exemple, si le budget
+expire après les blocs, la collecte est `partielle` et les sections suivantes
+sont `indisponible`. Sans section demandée connue parmi les sections
+applicables, le statut est `indisponible`. Une expiration après la dernière
+acquisition validée ne dégrade pas à elle seule une collecte `complete`.
+
+---
+
 ## 🚀 Lancement et utilisation
 
 Depuis la racine du dépôt, avec l'environnement Python activé :

@@ -19,6 +19,39 @@ def test_findmnt_indisponible_conserve_les_blocs(simuler_montages_stockage, donn
     assert resultat["sections"]["systemes_fichiers"]["etat"] == "indisponible"
 
 
+@pytest.mark.parametrize("instant,code", [
+    (18.0, "budget_global_temps_epuise"),
+    (17.9, "reserve_nettoyage_insuffisante"),
+    (0.0, "budget_global_volume_epuise"),
+])
+def test_budget_commun_apres_les_blocs(monkeypatch, donnees_stockage, instant, code):
+    maintenant = 0.0
+    monkeypatch.setattr(stockage_local, "monotonic", lambda: maintenant)
+    monkeypatch.setattr(stockage_blocs, "_collecter_lsblk", lambda *, budget: ([donnees_stockage.bloc()], None))
+    inventaire = stockage_blocs._inventaire_blocs
+
+    def collecter(*, budget):
+        nonlocal maintenant
+        resultat = inventaire(budget=budget)
+        maintenant = instant
+        if code == "budget_global_volume_epuise":
+            budget.consommer(budget.octets_restants)
+        return resultat
+
+    monkeypatch.setattr(stockage_blocs, "_inventaire_blocs", collecter)
+    resultat = stockage_local.etat_stockage_local()
+    assert resultat["statut"] == "partielle"
+    assert set(donnees_stockage.ressources(resultat)) == {"8:0"}
+    assert "couverture_smart" not in resultat
+    restantes = {"montages", "systemes_fichiers", "lvm_pv", "lvm_vg", "lvm_lv",
+                 "zfs_pools", "zfs_datasets", "zfs_vdevs"}
+    assert all(resultat["sections"][nom]["etat"] == "indisponible" for nom in restantes)
+    causes = [d for d in resultat["diagnostics"] if d["code"] == code]
+    assert sorted(causes, key=lambda d: d["section"]) == [
+        {"section": nom, "code": code, "niveau": "erreur"} for nom in sorted(restantes)
+    ]
+
+
 # Empreintes du JSON public avant découpage, ordre des champs inclus.
 @pytest.mark.parametrize("etat,empreinte_blocs,empreinte_stockage", [
     ("complete", "bff144f78c184342621d7dc8f72f0c0ff6e5cfdfc51952d822bb54059ca0da31",
