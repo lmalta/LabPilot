@@ -1,4 +1,4 @@
-import type { MessageUser, ToolDefinition } from "./types.js";
+import type { MessageUser, ToolDefinition } from "./commun/types.js";
 
 export interface InformationsLabPilot {
   nom: string;

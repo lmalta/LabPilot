@@ -10,9 +10,9 @@ from unittest.mock import patch
 # Le script est exécuté par chemin depuis la racine du dépôt de test.
 sys.path.insert(0, str(Path.cwd()))
 
-from labpilot import audit_mac_collecte, reseau_local, reseau_proxmox
-from labpilot.bridge import main
-from labpilot.proxmox_http import ErreurProxmox
+from labpilot.reseau import audit_mac_collecte, reseau_local, reseau_proxmox
+from labpilot.bridge.bridge import main
+from labpilot.proxmox.proxmox_http import ErreurProxmox
 
 
 MARQUEUR = "configuration-privee-fictive-exclue"

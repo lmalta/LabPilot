@@ -1,11 +1,11 @@
 import { mkdirSync } from "node:fs";
-import { OLLAMA_MODEL } from "./configuration.js";
-import { DepotConversationsSQLite } from "./depot-conversations-sqlite.js";
-import { OllamaClient, validerConfigurationOllama } from "./ollama.js";
-import { Orchestrateur } from "./orchestrateur.js";
-import { PontPython } from "./pont-python.js";
-import { ServiceConversations } from "./service-conversations.js";
-import { lancerTerminal } from "./terminal.js";
+import { OLLAMA_MODEL } from "./commun/configuration.js";
+import { DepotConversationsSQLite } from "./conversations/depot-conversations-sqlite.js";
+import { OllamaClient, validerConfigurationOllama } from "./ollama/ollama.js";
+import { Orchestrateur } from "./agent/orchestrateur.js";
+import { PontPython } from "./bridge/pont-python.js";
+import { ServiceConversations } from "./conversations/service-conversations.js";
+import { lancerTerminal } from "./interface/terminal.js";
 
 async function main(): Promise<void> {
   validerConfigurationOllama();
