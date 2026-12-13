@@ -1,2 +1,3 @@
 python-dotenv
 pytest
+websockets==17.4

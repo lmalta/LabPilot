@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Literal
 
@@ -25,12 +26,14 @@ _CHAMPS = {"sante", "disponibilite", "etat_administratif", "etat_natif", "relati
 _INODES = ("inodes_totaux", "inodes_utilises", "inodes_disponibles")
 _COMPTEURS = {
     *_INODES, "espace_libre_non_disponible_octets", "reservation_octets", "reservation_reference_octets",
-    "espace_reference_octets", "espace_logique_utilise_octets",
+    "espace_reference_octets", "espace_logique_utilise_octets", "nombre_erreurs",
 }
 _QUOTAS = {"quota_octets", "quota_reference_octets"}
 _RATIOS = {"ratio_compression_rapporte", "occupation_data_rapportee", "occupation_metadonnees_rapportee"}
 _METRIQUES = _COMPTEURS | _QUOTAS | _RATIOS
-_ATTRIBUTS = {"nom", "modele", "type_fs", "genre_bloc", "amovible", "lecture_seule", "point_montage_local"}
+_DATES = {"debut_utc", "fin_utc", "date_etat_utc"}
+_CODES_ATTRIBUTS = {"type_fs", "genre_bloc", "compression", "type_vdev", "classe_vdev", "type_disque"}
+_ATTRIBUTS = {"nom", "modele", "amovible", "lecture_seule", "point_montage_local"} | _DATES | _CODES_ATTRIBUTS
 _ATTRIBUTS_PROXMOX = {"type_stockage", "partage", "noeuds_autorises", "contenus_autorises"}
 _CODE_DESCRIPTIF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
@@ -389,7 +392,15 @@ def _valeur_attribut(nom, valeur, identite, faits):
         return valider_attribut(nom, valeur)
     if nom in {"amovible", "lecture_seule"}:
         _exiger(type(valeur) is bool, "Attribut booléen de stockage invalide.")
-    elif nom in {"type_fs", "genre_bloc"}:
+    elif nom in _DATES:
+        _exiger(type(valeur) is str and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", valeur
+        ), "Horodatage UTC invalide.")
+        try:
+            datetime.fromisoformat(valeur)
+        except ValueError:
+            raise ValueError("Horodatage UTC invalide.") from None
+    elif nom in _CODES_ATTRIBUTS:
         _exiger(type(valeur) is str and _CODE_DESCRIPTIF.fullmatch(valeur), "Code descriptif de stockage invalide.")
     elif nom == "point_montage_local":
         _exiger(

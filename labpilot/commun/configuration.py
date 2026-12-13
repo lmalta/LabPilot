@@ -18,3 +18,10 @@ HOME_ASSISTANT_TOKEN = os.getenv("HOME_ASSISTANT_TOKEN")
 PROXMOX_URL = os.getenv("PROXMOX_URL")
 PROXMOX_TOKEN_ID = os.getenv("PROXMOX_TOKEN_ID")
 PROXMOX_TOKEN_SECRET = os.getenv("PROXMOX_TOKEN_SECRET")
+
+
+def variables_truenas():
+    """Lire les paramètres après le chargement central du fichier .env."""
+    return {nom: os.getenv("TRUENAS_" + nom, "") for nom in (
+        "URL", "URL_AUTORISEE", "IP", "UTILISATEUR", "CLE_API", "CA_FILE",
+    )}

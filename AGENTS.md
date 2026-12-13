@@ -91,6 +91,8 @@ En cas d'exécution accidentelle hors périmètre, appliquer immédiatement les 
 
 ## Sécurité
 
+- Tous les secrets réels de LabPilot doivent être stockés exclusivement dans le fichier `.env` protégé, jamais dans les sources, tests, fichiers versionnés, logs, diagnostics, SQLite ou données transmises au LLM. Aucun secret réel dans l’environnement de développement Codex.
+
 - Appliquer le principe du moindre privilège.
 - Ne jamais lire ou transmettre de secrets, jetons, clés privées ou identifiants.
 - Ne pas inspecter les fichiers `.env`, les certificats privés ou les données sensibles.

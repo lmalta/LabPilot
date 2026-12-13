@@ -1655,6 +1655,73 @@ rejetée conserve les autres observations. Les limites HTTP ci-dessus restent ap
 
 ---
 
+### Stockage TrueNAS SCALE en lecture seule
+
+`labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
+hors catalogue. L’adaptateur cible l’[API 25.10](https://api.truenas.com/v25.10/)
+et accepte les [versions stables](https://www.truenas.com/docs/scale/25.10/gettingstarted/versionnotes/)
+25.10.0 à 25.10.7 ainsi que 25.10.0.1, 25.10.2.1 et 25.10.3.1.
+Qualification documentaire et simulée uniquement. Après `auth.login_ex`
+(`API_KEY_PLAIN`), `system.version` bloque toute lecture sur une version non qualifiée.
+
+Installer les dépendances de `requirements.txt` (Python ≥ 3.11 pour `websockets`).
+Renseigner les variables suivantes dans le fichier `.env` protégé chargé par
+la configuration centrale. Garder uniquement des valeurs fictives sous Codex.
+
+- `TRUENAS_URL` au format `wss://nas.example.test/api/current` (port explicite facultatif)
+  et `TRUENAS_URL_AUTORISEE` contenant exactement la destination approuvée.
+- `TRUENAS_IP` fixe l’adresse privée du pair (RFC 1918 ou IPv6 ULA).
+  Une modification dans Pi-hole ne change pas cette adresse de connexion.
+  Mettre à jour l’IP épinglée lors d’un changement d’adresse.
+- `TRUENAS_CA_FILE` facultatif désigne le chemin absolu du fichier PEM de
+  l’autorité de confiance. Vide, il laisse le magasin système actif. Renseigné,
+  il le remplace sans repli. Le certificat doit toujours être valide et son SAN
+  doit couvrir le nom DNS ou l’adresse IP littérale de l’URL.
+- `TRUENAS_UTILISATEUR` et `TRUENAS_CLE_API` désignent le compte et sa clé dédiée.
+  La clé hérite des droits du compte. Ne jamais la placer dans l’URL ou le dépôt.
+
+Les [droits de lecture](https://api.truenas.com/v25.10/rbac.html) ci-dessous
+décrivent les contrôles par méthode. `READONLY_ADMIN` couvre ces consultations
+avec une visibilité plus large. Vérifier les privilèges effectifs du compte dédié.
+Le connecteur ne modifie aucun droit.
+
+| Méthode | Rôle de lecture | Limite par collecte |
+|---|---|---|
+| `pool.query` | `POOL_READ` | 32 pools, 256 VDEV, profondeur 0 à 8 |
+| `disk.query` | `DISK_READ` | 128 disques |
+| `pool.dataset.query` | `DATASET_READ` | 256 datasets et zvols confondus |
+| `pool.snapshot.query` | `SNAPSHOT_READ` | 512 snapshots |
+| `pool.scrub.query` | `POOL_SCRUB_READ` | 64 tâches |
+| `replication.query` | `REPLICATION_TASK_READ` | 128 tâches |
+
+Une session WSS directe (TLS ≥ 1.2) effectue au plus huit appels JSON-RPC
+séquentiels, sans DNS, proxy, redirection ni repli REST. Budget réseau de
+30 s, dont 6 s maximum pour l’ouverture et 6 s par appel, 8 Mio reçus après
+déchiffrement, 2 Mio par message et 512 événements WebSocket, ouverture comprise.
+Chaque requête d’inventaire demande une ligne supplémentaire pour détecter
+une troncature. Ces bornes côté client ne limitent pas le travail interne du serveur.
+Un refus RPC corrélé laisse les lectures indépendantes se poursuivre.
+Une rupture du protocole interrompt la session et conserve les sections déjà lues.
+La couverture concerne uniquement ce que le compte peut voir.
+
+Les octets sont restitués en chaînes décimales exactes. La capacité physique
+est celle du pool au sens ZFS. Les disques visibles dans la VM restent des
+ressources logiques, même avec passthrough. Leur état provient uniquement
+d’une correspondance unique avec un VDEV sur une topologie complète.
+La ligne supplémentaire participe au contrôle des doublons.
+Le type du VDEV décrit la redondance
+déclarée. Les noms de disques, datasets et snapshots sont pseudonymisés.
+Aucun total transversal n’est calculé. L’espace utilisé peut inclure des
+descendants et la taille provisionnée d’un zvol est distincte de son occupation.
+Le facteur de compression est exprimé en dix-millièmes.
+
+Les tâches de scrub sont séparées du dernier scan rapporté par le pool.
+Seul un scan de type `SCRUB` fournit ses dates et erreurs. La réplication
+expose l’état et sa date disponible, sans déduire un historique de succès.
+Aucune tâche, connexion SSH ou opération SMART n’est lancée.
+Un champ indéterminé reste `inconnu`, une section inaccessible est
+`indisponible` et les champs sans objet sont `non_applicable`.
+
 ## 🚀 Lancement et utilisation
 
 Depuis la racine du dépôt, avec l'environnement Python activé :
