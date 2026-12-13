@@ -1834,6 +1834,51 @@ obligatoire. Ce texte est classé en échec avec une fin valide et jamais restit
 Un échec groupé ne démontre aucun échec individuel. Ni le VMID candidat ni
 l’horaire ne prouvent un lien avec une tâche programmée ou une archive.
 
+### Analyse déterministe des sauvegardes Proxmox VE
+
+`labpilot.stockage.proxmox.analyser_sauvegardes_proxmox(invites, taches, archives, historique, reference_utc, seuil_max_secondes=None)`
+reçoit les quatre résultats publics déjà collectés et un `datetime` explicite
+avec décalage UTC nul. Le moteur valide les contrats avant analyse et lève
+`ValueError` si une entrée est incompatible. Il ne consulte ni réseau, ni
+disque, ni horloge, ni LLM. L’appelant doit garantir le même environnement
+pour les quatre entrées. Le libellé de cluster commun ne distingue pas deux
+installations et les instantanés ne sont pas nécessairement simultanés.
+
+Les VM et CT, y compris arrêtés, figurent dans `machines`. Les listes
+`templates` et `indetermines` restent séparées. Chaque machine distingue
+trois dimensions indépendantes.
+
+- **Couverture programmée.** Une tâche activée dont la sélection et la portée
+  correspondent suffit pour `couverte` si le collecteur qualifie sa planification
+  de connue. Une tâche potentiellement applicable sans planification exploitable
+  reste incertaine, même si une prochaine échéance est renseignée. Une autre
+  tâche peut établir la couverture. Le moteur respecte les listes,
+  exclusions et pools, sans interpréter le calendrier. Une restriction de
+  [nœud absente](https://github.com/proxmox/pve-manager/blob/master/PVE/Jobs.pm#L289-L299)
+  autorise tous les nœuds. Un pool masqué ou une activation inconnue peut
+  laisser la décision `indeterminee`. Seul un inventaire complet sans tâche
+  applicable ni correspondance incertaine permet `sans_tache_identifiee`.
+- **Archives et ancienneté.** Une correspondance type et VMID donne `visible`
+  à titre candidat. La réutilisation du VMID reste possible. Sans correspondance,
+  `aucune_visible` exige une collecte complète sans identité incomplète
+  compatible. Sinon la présence est `indeterminee`. L’âge affiché en secondes
+  entières porte sur la date valide la plus récente, même en collecte partielle.
+  Les ex æquo sont comptés ensemble. Les dates absentes ou invalides sont
+  comptées comme inconnues, les dates futures séparément. Ces incertitudes
+  empêchent d’établir la dernière date. `seuil_depasse` reste alors `null`,
+  comme en l’absence de seuil. Le dépassement est strict, comparé avant
+  arrondi à un seuil entier en secondes de 0 à 2⁵³ − 1.
+- **Exécutions.** Le VMID fournit uniquement des `executions_candidates`.
+  Les résultats et motifs restent distincts. Les exécutions groupées ou sans
+  machine correspondante restent dans `historique.non_attribuables`. Les
+  listes valent `null` pour `aucune_page` et `tout_rejete`. Une date commune
+  ne démontre aucun lien entre tâche, archive et exécution.
+
+Les conclusions restent limitées aux données visibles. Chaque liste de preuves
+de tâches ou d’archives fournit au plus huit identifiants avec le nombre total.
+Chaque exécution figure une seule fois, dans la limite des 3 200 observations
+de l’historique.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -2167,6 +2212,7 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
     - [ ] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
       - [x] 3.4.6.3-A — Inventaire des VM et CT Proxmox VE pour l’analyse des sauvegardes.
       - [x] 3.4.6.3-B — Collecte de l’historique des exécutions de sauvegarde Proxmox VE.
+      - [x] 3.4.6.3-C — Moteur d’analyse déterministe.
     - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
     - [ ] 3.4.6.5 — Tests et validation.
   - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.
