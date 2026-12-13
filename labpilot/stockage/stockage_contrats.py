@@ -31,6 +31,7 @@ _QUOTAS = {"quota_octets", "quota_reference_octets"}
 _RATIOS = {"ratio_compression_rapporte", "occupation_data_rapportee", "occupation_metadonnees_rapportee"}
 _METRIQUES = _COMPTEURS | _QUOTAS | _RATIOS
 _ATTRIBUTS = {"nom", "modele", "type_fs", "genre_bloc", "amovible", "lecture_seule", "point_montage_local"}
+_ATTRIBUTS_PROXMOX = {"type_stockage", "partage", "noeuds_autorises", "contenus_autorises"}
 _CODE_DESCRIPTIF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _IDENTITE = ("source", "equipement", "type_ressource", "identifiant_natif")
@@ -137,7 +138,7 @@ class ProfilRessource:
 
     def __post_init__(self):
         _figer_collections(self, "champs", "etats_natifs", "relations", "taux", "faits_booleens", "metriques", "attributs")
-        _exiger(self.metriques.keys() <= _METRIQUES and self.attributs.keys() <= _ATTRIBUTS,
+        _exiger(self.metriques.keys() <= _METRIQUES and self.attributs.keys() <= _ATTRIBUTS | _ATTRIBUTS_PROXMOX,
                 "Extension hors du profil de stockage.")
 
 
@@ -171,6 +172,10 @@ class ProfilCollecte:
         _figer_collections(self, "sections", "types", "methodes", "portees", "diagnostics", "cibles_externes")
         _exiger(all(type_.smart is None or (nom == "bloc" and type(type_.smart) is contrat_smart.ProfilSmart)
                     for nom, type_ in self.types.items()), "Profil SMART réservé aux blocs.")
+        for nom, type_ in self.types.items():
+            if type_.attributs.keys() & _ATTRIBUTS_PROXMOX:
+                _exiger(self.source == "proxmox" and nom == "stockage_proxmox",
+                        "Attributs réservés au stockage Proxmox.")
 
 
 _OBSERVATION_SMART = FormatIdentifiant(r"smart-[1-9][0-9]{0,15}", 7, 22)
@@ -378,6 +383,10 @@ def _valeur_metrique(nom, valeur):
 
 
 def _valeur_attribut(nom, valeur, identite, faits):
+    if nom in _ATTRIBUTS_PROXMOX:
+        from .proxmox.validation import valider_attribut
+
+        return valider_attribut(nom, valeur)
     if nom in {"amovible", "lecture_seule"}:
         _exiger(type(valeur) is bool, "Attribut booléen de stockage invalide.")
     elif nom in {"type_fs", "genre_bloc"}:

@@ -1584,6 +1584,43 @@ acquisition validée ne dégrade pas à elle seule une collecte `complete`.
 
 ---
 
+## Stockages Proxmox visibles par le compte
+
+Les deux fonctions Python de [`labpilot.stockage.proxmox`](labpilot/stockage/proxmox/)
+restent hors catalogue. La section `stockages` suit le contrat commun. Une
+couverture complète porte uniquement sur la vue autorisée du compte.
+
+- `inventaire_stockage_proxmox()` lit [GET /storage](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Config.pm).
+  Sans option `disable` ou `shared`, la configuration est respectivement
+  activée ou non marquée partagée. Une liste de nœuds vide indique l’absence
+  de restriction. Une liste de contenus vide correspond à `content=none`.
+  Le type reste celui du fournisseur, sans déduction de capacités.
+- `etat_stockage_noeud_proxmox(noeud)` vérifie le nœud dans
+  [GET /nodes](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Nodes.pm)
+  puis lit [GET /nodes/{node}/storage](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Status.pm)
+  uniquement s’il est visible et en ligne. L’activation dépend aussi des
+  restrictions par nœud. Les capacités sont non applicables si le stockage
+  est désactivé et indisponibles s’il est inaccessible. Seules les mesures
+  actives peuvent produire un zéro en octets, sérialisé sous forme de chaîne.
+
+Les identifiants en double dans une réponse sont écartés. Les vues de nœuds
+peuvent décrire le même stockage partagé. Aucun total de cluster n’est calculé.
+Les diagnostics distinguent champ absent, nul, invalide et capacités incohérentes.
+Si l’activité est inconnue, la disponibilité et les capacités restent inconnues.
+Le contrôle de somme concerne uniquement `dir`, `lvm`, `lvmthin`, `zfspool`,
+`zfs` et `rbd`. Seuls les compteurs impliqués dans une contradiction sont
+écartés. Pour les autres plugins, chaque compteur est validé séparément.
+Les plafonds LabPilot de 256 nœuds et 1 024 stockages par réponse s’appliquent
+après décodage JSON. Le transport conserve son délai de 10 s par opération
+réseau, sans plafond global de durée ni de taille de la réponse HTTP.
+
+**Limite de la lecture seule** — Le client envoie uniquement des GET. Côté
+Proxmox, [`storage_info`](https://github.com/proxmox/pve-storage/blob/master/src/PVE/Storage.pm)
+peut appeler `activate_storage` avec `status_only` avant la mesure. Les effets
+du plugin côté serveur ne sont pas garantis. Validation sur réponses simulées.
+
+---
+
 ## 🚀 Lancement et utilisation
 
 Depuis la racine du dépôt, avec l'environnement Python activé :
