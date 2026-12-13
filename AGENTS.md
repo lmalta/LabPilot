@@ -13,6 +13,12 @@ LabPilot est un agent IA destiné à la supervision, à l'analyse et à l'automa
 - Respecter la séparation des responsabilités existantes.
 - Ne jamais modifier le projet indépendant `ai-chat`.
 
+### Organisation par domaine
+
+- Regrouper les modules Python dans `labpilot/` et TypeScript dans `src/` par domaine. Conserver `src/index.ts`, `src/labpilot.ts` et le lancement `python -m labpilot.bridge`.
+- Placer les tests dans le domaine correspondant de `tests/` ou `tests-ts/`. Conserver `tests/conftest.py` et les répertoires partagés `tests/fixtures/` et `tests-ts/fixtures/`.
+- Cibler dans les mocks le module qui utilise la dépendance. Pour le stockage, distinguer les modules communs de `labpilot/stockage/` et les sous-packages `linux`, `smart` et `zfs`. SMART reste exclusivement simulé.
+
 ## Méthode de développement
 
 - Travailler en français.
@@ -57,6 +63,7 @@ LabPilot est un agent IA destiné à la supervision, à l'analyse et à l'automa
 
 - Utiliser exclusivement les commandes de validation explicitement autorisées. Pour la référence TypeScript, utiliser `npm test`.
 - Ne jamais élargir automatiquement une suite ni sélectionner les tests compilés avec un motif générique susceptible d'inclure des suites non autorisées.
+- Maintenir la liste explicite des fichiers autorisés dans le script `test:ts` de `package.json`. Exclure `tests-ts/ollama/ollama.test.ts` de toute validation automatique.
 - Analyser d'abord statiquement tout écart entre les nombres de tests attendus et affichés. Une différence de présentation n'autorise aucun test supplémentaire.
 - Obtenir une autorisation humaine préalable pour toute commande de validation complémentaire hors du périmètre approuvé.
 

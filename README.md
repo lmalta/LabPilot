@@ -134,10 +134,10 @@ Le pont Python est un processus persistant utilisant un protocole JSON Lines :
 - gestion contrôlée du cycle de vie du processus.
 
 Le pont et le résolveur supervisé par Node.js utilisent
-[`src/environnement-python.ts`](src/environnement-python.ts) pour retrouver
+[`src/bridge/environnement-python.ts`](src/bridge/environnement-python.ts) pour retrouver
 la racine à partir de l’emplacement du module. Ils utilisent l’interpréteur
 de la `.venv` du projet, indépendamment du répertoire courant et sans repli
-vers Python système. Le pont démarre avec la racine du projet comme répertoire
+vers Python système. Le pont démarre avec `python -m labpilot.bridge` depuis la racine du projet comme répertoire
 de travail. Le lancement complet de l’application reste à effectuer depuis
 la racine, notamment pour la configuration `.env` de Node.js et le fichier SQLite.
 
@@ -183,7 +183,7 @@ Le répertoire `data/` contient des données locales et ne doit pas être versio
 
 ## 🧰 Outils disponibles
 
-Le [registre Python](labpilot/tools.py) publie **14 outils**.
+Le [registre Python](labpilot/agent/tools.py) publie **14 outils**.
 Le [catalogue utilisé par l’orchestrateur TypeScript](src/labpilot.ts)
 en expose **13**, tous exécutés via le pont Python.
 
@@ -670,7 +670,7 @@ Le fichier attendu par l'outil est :
 certs/proxmox-root-ca.pem
 ```
 
-Le chemin est fixé par les appelants Python (`labpilot/tools.py` et `labpilot/proxmox_guest_agent.py`), à partir de la racine du dépôt. `PROXMOX_CA_FILE` est une constante interne. Aucune variable d'environnement ne permet de changer ce chemin.
+Le chemin est fixé par les appelants Python (`labpilot/agent/tools.py` et `labpilot/proxmox/proxmox_guest_agent.py`), à partir de la racine du dépôt. `PROXMOX_CA_FILE` est une constante interne. Aucune variable d'environnement ne permet de changer ce chemin.
 
 Le certificat CA doit être obtenu depuis une source fiable, correspondant à l'autorité qui a signé le certificat du serveur Proxmox.
 
@@ -680,7 +680,7 @@ Une connexion HTTPS ne doit pas être considérée comme sûre simplement parce 
 
 La vérification TLS permet de vérifier la chaîne de confiance du certificat du serveur et de détecter notamment un certificat non reconnu ou une interception.
 
-Le transport commun `labpilot/proxmox_http.py` crée son contexte TLS à partir du fichier CA.
+Le transport commun `labpilot/proxmox/proxmox_http.py` crée son contexte TLS à partir du fichier CA.
 
 Le certificat du serveur doit également correspondre au nom utilisé dans `PROXMOX_URL`.
 
@@ -832,7 +832,7 @@ des données réelles. Les données réseau réelles doivent rester hors de Git.
 
 ### Collecte du réseau local
 
-`etat_reseau_local()` est disponible dans le module Python `labpilot.reseau_local`.
+`etat_reseau_local()` est disponible dans le module Python `labpilot.reseau.reseau_local`.
 Sur Linux, il requiert le programme système `ip` d'iproute2 avec le support
 JSON. Les quatre commandes utilisées lisent l'espace réseau visible par
 LabPilot, avec les droits du processus :
@@ -902,7 +902,7 @@ commandes avec des données fictives.
 ### Réseau d'un nœud Proxmox
 
 `inventaire_reseau_noeud_proxmox(noeud)` est disponible dans
-`labpilot.reseau_proxmox`. Il vérifie d'abord le nom du nœud et sa présence dans
+`labpilot.reseau.reseau_proxmox`. Il vérifie d'abord le nom du nœud et sa présence dans
 `GET /api2/json/cluster/resources`. Il consulte ensuite uniquement ce nœud via
 `GET /api2/json/nodes/{node}/network`, avec le transport HTTPS Proxmox commun
 et son délai de 10 secondes par requête. Un nœud absent de l'inventaire visible
@@ -963,7 +963,7 @@ nœud demandé.
 ### Configuration réseau des invités Proxmox
 
 `inventaire_reseau_invite_proxmox(vmid, observer=False)` est disponible dans
-`labpilot.reseau_proxmox`. Il résout le type et le nœud de l'invité visible
+`labpilot.reseau.reseau_proxmox`. Il résout le type et le nœud de l'invité visible
 via `GET /api2/json/cluster/resources`, puis lit la configuration de cette
 seule machine, y compris si elle est arrêtée :
 
@@ -1088,7 +1088,7 @@ Cloud-Init continuent à qualifier la configuration déclarée.
 ### Audit des doublons MAC Proxmox
 
 L’implémentation Python est terminée. Le point d’entrée
-`labpilot.audit_mac_proxmox.audit_mac_proxmox()` est disponible sans argument
+`labpilot.reseau.audit_mac_proxmox.audit_mac_proxmox()` est disponible sans argument
 et figure dans les catalogues Python et TypeScript.
 
 #### Périmètre, routes et confidentialité
@@ -1643,7 +1643,7 @@ Les tests unitaires Home Assistant utilisent un transport simulé pour vérifier
 Vérifier la syntaxe Python :
 
 ```bash
-python -m py_compile labpilot/tools.py
+python -m py_compile labpilot/agent/tools.py
 ```
 
 ### Tests TypeScript
@@ -1663,10 +1663,12 @@ npm run build
 Exécuter les tests TypeScript :
 
 ```bash
-npm run test:ts
+npm test
 ```
 
-La suite standard `npm test` inclut les tests de contrat Python–TypeScript de Home Assistant et de Proxmox, avec transport HTTP et client Ollama simulés. Le scénario Proxmox vérifie les refus 401 et 403, une collecte OS partielle et la réussite d'un appel suivant dans le même processus Python. Les tests Python du transport couvrent aussi les délais, TLS, les redirections, les réponses invalides et l'assainissement des erreurs.
+La commande `npm test` appelle `npm run test:ts`. Les 12 fichiers compilés autorisés sont énumérés dans [package.json](package.json). Le test d’intégration Ollama est exclu de cette liste.
+
+La suite standard inclut les tests de contrat Python–TypeScript de Home Assistant et de Proxmox, avec transport HTTP et client Ollama simulés. Le scénario Proxmox vérifie les refus 401 et 403, une collecte OS partielle et la réussite d'un appel suivant dans le même processus Python. Les tests Python du transport couvrent aussi les délais, TLS, les redirections, les réponses invalides et l'assainissement des erreurs.
 
 La validation hors réseau du chantier 3.3 — Outils réseau — totalise
 **955 tests Python et 218 tests TypeScript réussis**. La suite standard couvre le
@@ -1686,7 +1688,7 @@ prend en charge les appels d’outils. Pour HTTPS, le magasin de confiance
 de Node.js doit reconnaître le certificat de l’instance. Les scénarios
 exercent aussi le pont et l’outil d’état système. Le comportement du modèle dépend de l’installation. Un scénario attend
 aussi un nom de machine précis dans le résultat de l’outil d’état système.
-Consulter le [fichier de test](tests-ts/ollama.test.ts) avant exécution.
+Consulter le [fichier de test](tests-ts/ollama/ollama.test.ts) avant exécution.
 
 ### Vérifier les modifications Git
 
@@ -1923,24 +1925,26 @@ de données locales et de compilation sont exclus de cette présentation.
 
 | Emplacement | Responsabilité |
 | --- | --- |
-| [`labpilot.py`](labpilot.py), [`labpilot/agent.py`](labpilot/agent.py), [`labpilot/ollama.py`](labpilot/ollama.py) | Démonstration autonome, boucle d’outils et client Ollama Python. |
-| [`labpilot/ollama_securite.py`](labpilot/ollama_securite.py), [`labpilot/ollama_resolution.py`](labpilot/ollama_resolution.py) | Politique, transport sécurisé et programme de résolution système partagé. |
-| [`labpilot/configuration.py`](labpilot/configuration.py), [`labpilot/tools.py`](labpilot/tools.py) | Configuration, catalogue et registre d’exécution Python. |
-| [`labpilot/bridge.py`](labpilot/bridge.py), [`labpilot/json_strict.py`](labpilot/json_strict.py) | Pont Python persistant et contrôle des constantes JSON. |
-| [`labpilot/proxmox_http.py`](labpilot/proxmox_http.py), [`labpilot/proxmox_guest_agent.py`](labpilot/proxmox_guest_agent.py) | Transport Proxmox HTTPS et collecte Debian via le Guest Agent. |
-| [`labpilot/reseau_contrats.py`](labpilot/reseau_contrats.py), [`labpilot/reseau_local.py`](labpilot/reseau_local.py), [`labpilot/reseau_proxmox.py`](labpilot/reseau_proxmox.py) | Contrats réseau, inventaire local et inventaires des nœuds et invités Proxmox. |
-| [`labpilot/audit_mac_proxmox.py`](labpilot/audit_mac_proxmox.py), [`labpilot/audit_mac_collecte.py`](labpilot/audit_mac_collecte.py), [`labpilot/audit_mac_contrats.py`](labpilot/audit_mac_contrats.py) | Point d’entrée, collecte supervisée et contrat d’agrégation de l’audit MAC. |
-| [`labpilot/security_connectors.py`](labpilot/security_connectors.py), [`labpilot/security_contracts.py`](labpilot/security_contracts.py), [`labpilot/nvd_applicability.py`](labpilot/nvd_applicability.py) | Sélection des connecteurs, contrats CVE et évaluation CPE des configurations NVD. |
-| [`labpilot/debian_security.py`](labpilot/debian_security.py), [`labpilot/debian_security_connector.py`](labpilot/debian_security_connector.py) | Rapprochement Debian Security Tracker et connecteur Debian pour l’audit CVE. |
-| [`src/index.ts`](src/index.ts), [`src/terminal.ts`](src/terminal.ts), [`src/configuration.ts`](src/configuration.ts) | Démarrage, terminal interactif et configuration TypeScript. |
-| [`src/labpilot.ts`](src/labpilot.ts), [`src/outils.ts`](src/outils.ts), [`src/types.ts`](src/types.ts) | Catalogue TypeScript, validation des paramètres et types des échanges. |
-| [`src/orchestrateur.ts`](src/orchestrateur.ts), [`src/ollama.ts`](src/ollama.ts), [`src/pont-python.ts`](src/pont-python.ts) | Boucle d’outils, envoi à Ollama et client du pont Python. |
-| [`src/ollama-securite.ts`](src/ollama-securite.ts), [`src/ollama-resolution.ts`](src/ollama-resolution.ts), [`src/environnement-python.ts`](src/environnement-python.ts) | Politique et transport Ollama côté Node.js, supervision DNS et localisation de la venv. |
-| [`src/projection-resultats-reseau.ts`](src/projection-resultats-reseau.ts) | Vue déterministe des résultats réseau destinée à Ollama. |
-| [`src/service-conversations.ts`](src/service-conversations.ts), [`src/historique.ts`](src/historique.ts), [`src/depot-conversations.ts`](src/depot-conversations.ts), [`src/depot-conversations-sqlite.ts`](src/depot-conversations-sqlite.ts) | Service de conversations, historique et dépôt SQLite. |
-| [`tests/`](tests/) | Tests Python des contrats, collecteurs, transports, outils, catalogue et moteur CVE. |
+| [`labpilot.py`](labpilot.py), [`labpilot/agent/agent.py`](labpilot/agent/agent.py), [`labpilot/ollama/ollama.py`](labpilot/ollama/ollama.py) | Démonstration autonome, boucle d’outils et client Ollama Python. |
+| [`labpilot/ollama/ollama_securite.py`](labpilot/ollama/ollama_securite.py), [`labpilot/ollama/ollama_resolution.py`](labpilot/ollama/ollama_resolution.py) | Politique, transport sécurisé et programme de résolution système partagé. |
+| [`labpilot/commun/configuration.py`](labpilot/commun/configuration.py), [`labpilot/agent/tools.py`](labpilot/agent/tools.py) | Configuration, catalogue et registre d’exécution Python. |
+| [`labpilot/bridge/bridge.py`](labpilot/bridge/bridge.py), [`labpilot/commun/json_strict.py`](labpilot/commun/json_strict.py) | Pont Python persistant et contrôle des constantes JSON. |
+| [`labpilot/proxmox/proxmox_http.py`](labpilot/proxmox/proxmox_http.py), [`labpilot/proxmox/proxmox_guest_agent.py`](labpilot/proxmox/proxmox_guest_agent.py) | Transport Proxmox HTTPS et collecte Debian via le Guest Agent. |
+| [`labpilot/reseau/reseau_contrats.py`](labpilot/reseau/reseau_contrats.py), [`labpilot/reseau/reseau_local.py`](labpilot/reseau/reseau_local.py), [`labpilot/reseau/reseau_proxmox.py`](labpilot/reseau/reseau_proxmox.py) | Contrats réseau, inventaire local et inventaires des nœuds et invités Proxmox. |
+| [`labpilot/reseau/audit_mac_proxmox.py`](labpilot/reseau/audit_mac_proxmox.py), [`labpilot/reseau/audit_mac_collecte.py`](labpilot/reseau/audit_mac_collecte.py), [`labpilot/reseau/audit_mac_contrats.py`](labpilot/reseau/audit_mac_contrats.py) | Point d’entrée, collecte supervisée et contrat d’agrégation de l’audit MAC. |
+| [`labpilot/securite/security_connectors.py`](labpilot/securite/security_connectors.py), [`labpilot/securite/security_contracts.py`](labpilot/securite/security_contracts.py), [`labpilot/securite/nvd_applicability.py`](labpilot/securite/nvd_applicability.py) | Sélection des connecteurs, contrats CVE et évaluation CPE des configurations NVD. |
+| [`labpilot/securite/debian_security.py`](labpilot/securite/debian_security.py), [`labpilot/securite/debian_security_connector.py`](labpilot/securite/debian_security_connector.py) | Rapprochement Debian Security Tracker et connecteur Debian pour l’audit CVE. |
+| [`src/index.ts`](src/index.ts), [`src/interface/terminal.ts`](src/interface/terminal.ts), [`src/commun/configuration.ts`](src/commun/configuration.ts) | Démarrage, terminal interactif et configuration TypeScript. |
+| [`src/labpilot.ts`](src/labpilot.ts), [`src/outils/outils.ts`](src/outils/outils.ts), [`src/commun/types.ts`](src/commun/types.ts) | Catalogue TypeScript, validation des paramètres et types des échanges. |
+| [`src/agent/orchestrateur.ts`](src/agent/orchestrateur.ts), [`src/ollama/ollama.ts`](src/ollama/ollama.ts), [`src/bridge/pont-python.ts`](src/bridge/pont-python.ts) | Boucle d’outils, envoi à Ollama et client du pont Python. |
+| [`src/ollama/ollama-securite.ts`](src/ollama/ollama-securite.ts), [`src/ollama/ollama-resolution.ts`](src/ollama/ollama-resolution.ts), [`src/bridge/environnement-python.ts`](src/bridge/environnement-python.ts) | Politique et transport Ollama côté Node.js, supervision DNS et localisation de la venv. |
+| [`src/outils/projection-resultats-reseau.ts`](src/outils/projection-resultats-reseau.ts) | Vue déterministe des résultats réseau destinée à Ollama. |
+| [`src/conversations/service-conversations.ts`](src/conversations/service-conversations.ts), [`src/conversations/historique.ts`](src/conversations/historique.ts), [`src/conversations/depot-conversations.ts`](src/conversations/depot-conversations.ts), [`src/conversations/depot-conversations-sqlite.ts`](src/conversations/depot-conversations-sqlite.ts) | Service de conversations, historique et dépôt SQLite. |
+| [`labpilot/stockage/`](labpilot/stockage/) | Budget, contrats et supervision des processus communs aux collecteurs. |
+| [`linux/`](labpilot/stockage/linux/), [`zfs/`](labpilot/stockage/zfs/), [`smart/`](labpilot/stockage/smart/) | Stockage local Linux, rapports ZFS et SMART en simulation uniquement. |
+| [`tests/`](tests/) | Tests Python par domaine, avec [fixtures communes](tests/conftest.py) et [données partagées](tests/fixtures/). |
 | [`tests-ts/`](tests-ts/) | Tests TypeScript du catalogue, de l’orchestration, du pont, de la projection et de SQLite. |
-| [`tests/test_ollama_securite.py`](tests/test_ollama_securite.py), [`tests/test_etat_ollama.py`](tests/test_etat_ollama.py), [`tests-ts/ollama-securite.test.ts`](tests-ts/ollama-securite.test.ts) | Corpus commun, transports simulés, démarrage et diagnostic de l’état Ollama via le pont. |
+| [`tests/ollama/test_ollama_securite.py`](tests/ollama/test_ollama_securite.py), [`tests/ollama/test_etat_ollama.py`](tests/ollama/test_etat_ollama.py), [`tests-ts/ollama/ollama-securite.test.ts`](tests-ts/ollama/ollama-securite.test.ts) | Corpus commun, transports simulés, démarrage et diagnostic de l’état Ollama via le pont. |
 | [`tests-ts/fixtures/pont_reseau.py`](tests-ts/fixtures/pont_reseau.py), [`tests-ts/fixtures/projection_reseau.py`](tests-ts/fixtures/projection_reseau.py) | Sources réseau fictives pour le pont et résultats générés à partir des contrats Python. |
 | [`.env.example`](.env.example), [`requirements.txt`](requirements.txt), [`package.json`](package.json), [`package-lock.json`](package-lock.json), [`tsconfig.json`](tsconfig.json) | Modèle de configuration publique, dépendances, scripts et compilation. |
 
@@ -2048,7 +2052,7 @@ Les configurations NVD sont conservées dans les résultats de `rechercher_cve` 
 
 **Fonctionnement du moteur :**
 
-Le module `labpilot/nvd_applicability.py` expose la fonction `evaluer_applicabilite_nvd`, qui prend en entrée :
+Le module `labpilot/securite/nvd_applicability.py` expose la fonction `evaluer_applicabilite_nvd`, qui prend en entrée :
 - `cpe_cible` : CPE 2.3 du logiciel à examiner ;
 - `version_installee` : version réellement installée ;
 - `configurations` : configurations CPE fournies par NVD.

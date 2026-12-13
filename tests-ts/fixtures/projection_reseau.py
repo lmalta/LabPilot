@@ -6,8 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.cwd()))
 
-from labpilot.audit_mac_contrats import construire_audit_mac
-from labpilot.reseau_contrats import construire_resultat_reseau
+from labpilot.reseau.audit_mac_contrats import construire_audit_mac
+from labpilot.reseau.reseau_contrats import construire_resultat_reseau
 
 
 def connu(*lignes):

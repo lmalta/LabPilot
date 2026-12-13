@@ -2,7 +2,7 @@ import sys
 
 from labpilot.agent import Agent
 from labpilot.ollama import valider_configuration_ollama
-from labpilot.ollama_securite import ErreurOllama
+from labpilot.ollama.ollama_securite import ErreurOllama
 
 
 def main() -> int:

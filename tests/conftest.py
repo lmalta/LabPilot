@@ -9,10 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from labpilot import (
-    stockage_blocs, stockage_local, stockage_lvm, stockage_montages, stockage_processus,
-    stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie,
-)
+from labpilot.stockage.linux import stockage_blocs, stockage_local, stockage_lvm, stockage_montages
+from labpilot.stockage import stockage_processus
+from labpilot.stockage.zfs import stockage_zfs, stockage_zfs_datasets, stockage_zfs_topologie
 
 
 @pytest.fixture
