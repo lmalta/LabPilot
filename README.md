@@ -1879,6 +1879,43 @@ de tâches ou d’archives fournit au plus huit identifiants avec le nombre tota
 Chaque exécution figure une seule fois, dans la limite des 3 200 observations
 de l’historique.
 
+### Supervision des sauvegardes Proxmox VE
+
+La fonction Python `labpilot.stockage.proxmox.superviser_sauvegardes_proxmox(since, until, *, seuil_max_secondes=None, autoriser_activation_stockage=False)`
+valide la fenêtre Unix inclusive, le seuil facultatif et l’autorisation avant
+toute requête. Elle appelle successivement les collecteurs d’invités, de tâches,
+d’archives et d’historique, chacun avec ses limites propres. Le moteur reçoit
+l’instant UTC relevé après la dernière collecte. La fenêtre porte uniquement
+sur l’historique. Les quatre collectes ne sont pas simultanées.
+
+**Par défaut, aucun contenu de stockage n’est interrogé.** La découverte des
+destinations reste possible. Seul un accord explicite passé par
+`autoriser_activation_stockage=True` permet les GET de contenu susceptibles
+d’activer des stockages. La présence d’archives reste indéterminée sans
+contenu exploitable. Les autres résultats restent disponibles.
+
+Le champ `statut` décrit la qualité des quatre collectes. Il vaut `complete`
+si toutes sont complètes, `indisponible` si toutes sont indisponibles et
+`partielle` dans les autres cas. Les diagnostics et limites de chaque source
+restent dans `collectes`. Le détail du moteur est conservé dans `analyse`.
+
+Chaque groupe de `synthese` indique son `denominateur`. Une population
+indisponible donne des compteurs `null`, une population visible vide donne
+des zéros. Les compteurs portent sur les observations retenues.
+
+| Groupe | Population comptée |
+| --- | --- |
+| `invites` | Machines ordinaires, modèles et classifications indéterminées |
+| `couverture_programmee`, `presence_archive`, `anciennete` | Toutes les machines ordinaires, y compris les décisions indéterminées. Sans seuil, la comparaison est `non_demande` |
+| `archives` | Toutes les archives visibles, dont le sous-ensemble sans machine candidate |
+| `executions` | Toutes les exécutions visibles dans la fenêtre, y compris les exécutions groupées et indéterminées |
+
+`archives_non_attribuees` conserve les archives sans correspondance type et
+VMID sur l’inventaire complet des machines ordinaires. Le plafonnement des
+preuves affichées ne change pas cette liste. Les exécutions sans candidat
+restent séparées dans `analyse.historique.non_attribuables`. Une incohérence
+interne détectée au contrôle de sortie lève une `RuntimeError`.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -2209,10 +2246,11 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
   - [ ] 3.4.6 — Supervision des sauvegardes.
     - [x] 3.4.6.1 — Inventaire des tâches de sauvegarde Proxmox VE.
     - [x] 3.4.6.2 — Inventaire des sauvegardes existantes.
-    - [ ] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
+    - [x] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
       - [x] 3.4.6.3-A — Inventaire des VM et CT Proxmox VE pour l’analyse des sauvegardes.
       - [x] 3.4.6.3-B — Collecte de l’historique des exécutions de sauvegarde Proxmox VE.
       - [x] 3.4.6.3-C — Moteur d’analyse déterministe.
+      - [x] 3.4.6.3-D — Assemblage et validation globale.
     - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
     - [ ] 3.4.6.5 — Tests et validation.
   - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.

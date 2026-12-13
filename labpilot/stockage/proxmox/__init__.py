@@ -8,8 +8,10 @@ from .invites_sauvegardes import inventaire_invites_sauvegardes_proxmox
 from .sauvegardes import inventaire_taches_sauvegarde_proxmox
 
 from .analyse_sauvegardes import analyser_sauvegardes_proxmox
+from .supervision import superviser_sauvegardes_proxmox
 
 __all__ = [
+    "superviser_sauvegardes_proxmox",
     "analyser_sauvegardes_proxmox",
     "historique_sauvegardes_proxmox",
     "inventaire_stockage_proxmox", "etat_stockage_noeud_proxmox",
