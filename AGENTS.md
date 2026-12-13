@@ -74,6 +74,13 @@ LabPilot est un agent IA destiné à la supervision, à l'analyse et à l'automa
 - Cette règle couvre aussi les tests utilisant indirectement un véritable pont Python ou un catalogue d'outils capable de contacter des équipements. Un client LLM simulé ne garantit pas la simulation des outils.
 - Ne jamais considérer le sandbox comme un substitut à l'autorisation humaine.
 
+### Contrôles manuels de l'environnement
+
+- Réserver `tests-env/` aux contrôles manuels sous `ubuntu`. Vérifier les UID réel et effectif et exiger une confirmation humaine interactive avant toute lecture de configuration ou import susceptible de charger `.env`.
+- Interdire toute exécution réelle par Codex, sous `labpilot-dev`, depuis le catalogue, la CI, pytest ou npm. Placer les tests automatisés dans `tests/` avec fichiers fictifs, identité et transports simulés, sans chargement du véritable `.env`.
+- Réutiliser les transports LabPilot, sans proxy implicite ni redirection, avec vérification TLS obligatoire en HTTPS. Limiter chaque contrôle distant à un GET. En HTTP Home Assistant, avertir de l'envoi en clair et exiger un second accord.
+- Limiter la sortie aux statuts et codes documentés dans `tests-env/README.md`. Ne jamais restituer les en-têtes, réponses brutes ou exceptions internes.
+
 ### Conservation des preuves de validation
 
 - Conserver les résultats, codes de sortie et diagnostics nécessaires à l'analyse des échecs. Ne jamais masquer, ignorer ou supprimer un échec.

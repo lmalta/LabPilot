@@ -1762,6 +1762,8 @@ Les réponses du modèle doivent être contrôlées par rapport aux résultats s
 
 ## 🧪 Tests et validation
 
+Les [contrôles manuels de l’environnement réel](tests-env/README.md) sont réservés au compte `ubuntu` après autorisation humaine explicite, hors suites automatisées.
+
 ### Tests Python
 
 Activer l'environnement virtuel si nécessaire :

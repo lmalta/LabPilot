@@ -91,6 +91,7 @@ class TransportProxmox:
             "Accept": "application/json",
         }
         self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
             urllib.request.HTTPSHandler(context=contexte),
             _RefuserRedirections(),
         )

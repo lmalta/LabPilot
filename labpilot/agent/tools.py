@@ -1,4 +1,5 @@
 import os
+import ssl
 import platform
 import subprocess
 import math
@@ -269,14 +270,21 @@ class _RedirectionsHomeAssistantInterdites(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def etat_home_assistant() -> dict:
-    if not HOME_ASSISTANT_URL or not HOME_ASSISTANT_TOKEN:
+def _erreur_home_assistant(code, message):
+    # Le catalogue publie le nom exact de la classe d'exception.
+    erreur = RuntimeError(message)
+    erreur.code = code
+    return erreur
+
+
+def _client_home_assistant(adresse, jeton):
+    if not adresse or not jeton:
         raise RuntimeError(
             "La configuration Home Assistant est absente."
         )
 
     try:
-        url = urlsplit(HOME_ASSISTANT_URL)
+        url = urlsplit(adresse)
         port = url.port
     except ValueError:
         raise RuntimeError("L'URL de Home Assistant est invalide.") from None
@@ -286,30 +294,36 @@ def etat_home_assistant() -> dict:
         or not url.hostname
         or port == 0
         or url.username is not None
-        or "\\" in HOME_ASSISTANT_URL
-        or "?" in HOME_ASSISTANT_URL
-        or "#" in HOME_ASSISTANT_URL
-        or any(c.isspace() or not c.isprintable() for c in HOME_ASSISTANT_URL)
+        or "\\" in adresse
+        or "?" in adresse
+        or "#" in adresse
+        or any(c.isspace() or not c.isprintable() for c in adresse)
     ):
         raise RuntimeError("L'URL de Home Assistant est invalide.")
 
-    base_url = HOME_ASSISTANT_URL.rstrip("/")
-    opener = urllib.request.build_opener(_RedirectionsHomeAssistantInterdites())
+    base_url = adresse.rstrip("/")
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RedirectionsHomeAssistantInterdites(),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()) if url.scheme == "https"
+        else urllib.request.HTTPHandler(),
+    )
 
     def requete_api(chemin: str):
+        if chemin not in ("/api/", "/api/config", "/api/states"):
+            raise ValueError("Route Home Assistant interdite.")
         try:
             requete = urllib.request.Request(
                 f"{base_url}{chemin}",
                 headers={
-                    "Authorization": f"Bearer {HOME_ASSISTANT_TOKEN}",
+                    "Authorization": f"Bearer {jeton}",
                     "Content-Type": "application/json",
                 },
             )
             with opener.open(requete, timeout=10) as reponse:
                 return json.load(reponse)
         except urllib.error.HTTPError as erreur:
+            erreur.close()
             if 300 <= erreur.code < 400:
-                erreur.close()
                 message = "Redirection HTTP refusée pour Home Assistant."
             elif erreur.code == 401:
                 message = "Authentification Home Assistant refusée (HTTP 401)."
@@ -317,11 +331,16 @@ def etat_home_assistant() -> dict:
                 message = "Permissions Home Assistant insuffisantes (HTTP 403)."
             else:
                 message = "Erreur HTTP lors de la consultation de Home Assistant."
-            raise RuntimeError(message) from None
+            code = {401: "authentification", 403: "permissions"}.get(erreur.code, "http")
+            raise _erreur_home_assistant(code, message) from None
         except urllib.error.URLError as erreur:
+            if isinstance(erreur.reason, ssl.SSLError):
+                raise _erreur_home_assistant("tls", "Erreur TLS Home Assistant.") from None
             if isinstance(erreur.reason, TimeoutError):
                 raise RuntimeError("Délai de réponse Home Assistant dépassé.") from None
             raise RuntimeError("Connexion à Home Assistant impossible.") from None
+        except ssl.SSLError:
+            raise _erreur_home_assistant("tls", "Erreur TLS Home Assistant.") from None
         except TimeoutError:
             raise RuntimeError("Délai de réponse Home Assistant dépassé.") from None
         except (OSError, HTTPException):
@@ -331,6 +350,11 @@ def etat_home_assistant() -> dict:
         except ValueError:
             raise RuntimeError("Requête Home Assistant invalide.") from None
 
+    return requete_api
+
+
+def etat_home_assistant() -> dict:
+    requete_api = _client_home_assistant(HOME_ASSISTANT_URL, HOME_ASSISTANT_TOKEN)
     configuration = requete_api("/api/config")
     if not isinstance(configuration, dict):
         raise RuntimeError("Structure de la configuration Home Assistant invalide.")
