@@ -1655,6 +1655,26 @@ rejetée conserve les autres observations. Les limites HTTP ci-dessus restent ap
 
 ---
 
+### Tâches de sauvegarde Proxmox VE
+
+`labpilot.stockage.proxmox.inventaire_taches_sauvegarde_proxmox()` effectue
+un seul [GET /api2/json/cluster/backup](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Backup.pm#L112-L222).
+Le compte et son jeton doivent disposer du privilège effectif `Sys.Audit` sur `/`.
+Le [contrôle manuel Proxmox](tests-env/README.md) vérifie l’authentification
+sur la route de version et ne garantit pas ce privilège.
+
+La section `taches` présente les [options vzdump déclarées](https://github.com/proxmox/pve-guest-common/blob/master/src/PVE/VZDump/Common.pm),
+la sélection et les règles de rétention. Les options absentes restent inconnues
+avec un diagnostic informatif `champ_absent`. Les valeurs nulles, invalides
+ou non reconnues limitent la couverture. La planification est filtrée par
+forme, sans interprétation locale du calendrier. La prochaine échéance en
+secondes Unix est celle fournie par Proxmox, même pour une tâche désactivée.
+Une sélection ne prouve ni l’exécution ni l’existence d’une sauvegarde.
+
+Après décodage HTTP, LabPilot accepte au plus 256 tâches, 4 096 VMID par
+liste et 128 caractères par expression de calendrier. Aucun inventaire des
+invités ou des archives n’est déclenché. Fonction Python hors catalogue.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -1982,7 +2002,12 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
   - [x] 3.4.3 — Stockages Proxmox.
   - [x] 3.4.4 — Volumes VM et LXC.
   - [x] 3.4.5 — TrueNAS.
-  - [ ] 3.4.6 — Proxmox Backup Server.
+  - [ ] 3.4.6 — Supervision des sauvegardes.
+    - [x] 3.4.6.1 — Inventaire des tâches de sauvegarde Proxmox VE.
+    - [ ] 3.4.6.2 — Inventaire des sauvegardes existantes.
+    - [ ] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
+    - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
+    - [ ] 3.4.6.5 — Tests et validation.
   - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.
   - [ ] 3.4.8 — Documentation, audit et validation globale.
   - [ ] 3.4.9 — Clôture Git et intégration dans main.

@@ -35,6 +35,10 @@ _DATES = {"debut_utc", "fin_utc", "date_etat_utc"}
 _CODES_ATTRIBUTS = {"type_fs", "genre_bloc", "compression", "type_vdev", "classe_vdev", "type_disque"}
 _ATTRIBUTS = {"nom", "modele", "amovible", "lecture_seule", "point_montage_local"} | _DATES | _CODES_ATTRIBUTS
 _ATTRIBUTS_PROXMOX = {"type_stockage", "partage", "noeuds_autorises", "contenus_autorises"}
+_ATTRIBUTS_TACHE = {
+    "noeud", "stockage", "planification", "prochaine_execution_unix", "mode", "compression_sauvegarde",
+    "retention", "elagage", "selection", "tous", "invites", "exclusions", "pool",
+}
 _CODE_DESCRIPTIF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _IDENTITE = ("source", "equipement", "type_ressource", "identifiant_natif")
@@ -141,7 +145,8 @@ class ProfilRessource:
 
     def __post_init__(self):
         _figer_collections(self, "champs", "etats_natifs", "relations", "taux", "faits_booleens", "metriques", "attributs")
-        _exiger(self.metriques.keys() <= _METRIQUES and self.attributs.keys() <= _ATTRIBUTS | _ATTRIBUTS_PROXMOX,
+        _exiger(self.metriques.keys() <= _METRIQUES
+                and self.attributs.keys() <= _ATTRIBUTS | _ATTRIBUTS_PROXMOX | _ATTRIBUTS_TACHE,
                 "Extension hors du profil de stockage.")
 
 
@@ -176,6 +181,9 @@ class ProfilCollecte:
         _exiger(all(type_.smart is None or (nom == "bloc" and type(type_.smart) is contrat_smart.ProfilSmart)
                     for nom, type_ in self.types.items()), "Profil SMART réservé aux blocs.")
         for nom, type_ in self.types.items():
+            if type_.attributs.keys() & _ATTRIBUTS_TACHE:
+                _exiger(self.source == "proxmox" and nom == "tache_sauvegarde_proxmox",
+                        "Attributs réservés aux tâches de sauvegarde Proxmox.")
             if type_.attributs.keys() & _ATTRIBUTS_PROXMOX:
                 _exiger(self.source == "proxmox" and nom == "stockage_proxmox",
                         "Attributs réservés au stockage Proxmox.")
@@ -386,6 +394,10 @@ def _valeur_metrique(nom, valeur):
 
 
 def _valeur_attribut(nom, valeur, identite, faits):
+    if nom in _ATTRIBUTS_TACHE:
+        from .proxmox.sauvegardes import valider_attribut
+
+        return valider_attribut(nom, valeur)
     if nom in _ATTRIBUTS_PROXMOX:
         from .proxmox.validation import valider_attribut
 

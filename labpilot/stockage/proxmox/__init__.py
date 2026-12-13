@@ -2,4 +2,9 @@
 
 from .collecte import etat_stockage_noeud_proxmox, inventaire_stockage_invite_proxmox, inventaire_stockage_proxmox
 
-__all__ = ["inventaire_stockage_proxmox", "etat_stockage_noeud_proxmox", "inventaire_stockage_invite_proxmox"]
+from .sauvegardes import inventaire_taches_sauvegarde_proxmox
+
+__all__ = [
+    "inventaire_stockage_proxmox", "etat_stockage_noeud_proxmox",
+    "inventaire_stockage_invite_proxmox", "inventaire_taches_sauvegarde_proxmox",
+]
