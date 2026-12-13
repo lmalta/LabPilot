@@ -36,3 +36,34 @@ def indicateur(valeur):
     if type(valeur) in (bool, int) and valeur in (0, 1):
         return bool(valeur)
     raise ValueError("Indicateur Proxmox invalide.")
+
+
+def valider_vmid(vmid):
+    if type(vmid) is not int or not 100 <= vmid <= 999_999_999:
+        raise ValueError("VMID Proxmox invalide.")
+
+
+def valider_inventaire(lignes):
+    if type(lignes) is not list:
+        return "structure_invalide"
+    if len(lignes) > 10_000:
+        return "limite_collecte"
+    # La route filtrée doit permettre de compter sans ambiguïté les occurrences du VMID.
+    for ligne in lignes:
+        if type(ligne) is not dict:
+            return "structure_invalide"
+        try:
+            valider_vmid(ligne.get("vmid"))
+        except ValueError:
+            return "structure_invalide"
+    return None
+
+
+def valider_configuration_invite(configuration):
+    if type(configuration) is not dict:
+        return "structure_invalide"
+    if len(configuration) > 1024:
+        return "limite_collecte"
+    if any(type(k) is not str or not k or len(k) > 128 for k in configuration):
+        return "structure_invalide"
+    return None

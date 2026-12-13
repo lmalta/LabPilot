@@ -1586,7 +1586,7 @@ acquisition validée ne dégrade pas à elle seule une collecte `complete`.
 
 ## Stockages Proxmox visibles par le compte
 
-Les deux fonctions Python de [`labpilot.stockage.proxmox`](labpilot/stockage/proxmox/)
+Les fonctions Python de [`labpilot.stockage.proxmox`](labpilot/stockage/proxmox/)
 restent hors catalogue. La section `stockages` suit le contrat commun. Une
 couverture complète porte uniquement sur la vue autorisée du compte.
 
@@ -1618,6 +1618,40 @@ réseau, sans plafond global de durée ni de taille de la réponse HTTP.
 Proxmox, [`storage_info`](https://github.com/proxmox/pve-storage/blob/master/src/PVE/Storage.pm)
 peut appeler `activate_storage` avec `status_only` avant la mesure. Les effets
 du plugin côté serveur ne sont pas garantis. Validation sur réponses simulées.
+
+### Stockage déclaré des VM et conteneurs
+
+`inventaire_stockage_invite_proxmox(vmid)` accepte un entier de 100 à 999 999 999.
+Avec `VM.Audit` sur `/vms/{vmid}`, le client lit [les invités visibles](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Cluster.pm#L586)
+par `GET /cluster/resources?type=vm`. Pour une cible unique, il lit ensuite
+`GET /nodes/{node}/{type}/{vmid}/config?current=1` pour [QEMU](https://github.com/proxmox/qemu-server/blob/master/src/PVE/API2/Qemu.pm#L1851)
+ou [LXC](https://github.com/proxmox/pve-container/blob/master/src/PVE/API2/LXC/Config.pm#L22).
+Ces deux lectures ne sont pas atomiques. Aucun appel de statut du stockage,
+au Guest Agent ou au système de fichiers de l’invité n’est effectué.
+
+La section `volumes` identifie chaque emplacement par sa clé de configuration.
+`type_ressource` décrit la source et `etat_natif` son rôle. La relation
+`stockage_declare` expose uniquement l’identifiant du stockage, sans vérifier
+son existence. Les chemins et noms de volumes ne sont pas publiés.
+Plusieurs emplacements peuvent désigner le même volume. Aucun total n’est calculé.
+
+Les chemins sous `/dev/` et la source QEMU `cdrom` sont des
+`peripherique_declare` sans garantie de support physique. Les propriétés
+comme `scsihw` et `virtiofs0` ne sont pas des disques. L’alias QEMU `cdrom`
+désigne l’emplacement `ide2`. Sans option `media`, un disque ordinaire suit
+le défaut QEMU `disk`. Un média invalide, dupliqué ou contradictoire rend
+le rôle incertain lorsqu’il dépend du média. Le stockage déclaré reste
+visible et aucune provision incertaine n’est publiée.
+
+Seul `size` peut fournir `capacite_provisionnee_octets`, sérialisée en chaîne
+décimale. Les unités K, M, G, T et leurs formes KiB à TiB sont binaires.
+Une taille manquante, hors limites ou fractionnaire en octets reste inconnue.
+La provision est non applicable aux périphériques, montages bind, ISO et
+lecteurs optiques. Aucune occupation ni capacité physique n’est estimée.
+
+Après décodage JSON, LabPilot accepte au plus 10 000 invités, 1 024 clés
+de configuration et 8 192 caractères par déclaration de volume. Une ligne
+rejetée conserve les autres observations. Les limites HTTP ci-dessus restent applicables.
 
 ---
 

@@ -2,7 +2,8 @@
 
 from labpilot.proxmox.proxmox_http import ErreurProxmox, TransportProxmox
 from .assemblage import assembler
-from .validation import NOEUD
+from .assemblage_invite import assembler_invite
+from .validation import NOEUD, valider_inventaire, valider_vmid
 
 
 def _transport():
@@ -53,3 +54,28 @@ def etat_stockage_noeud_proxmox(noeud: str) -> dict:
     except ErreurProxmox as erreur:
         return assembler(noeud, erreur=erreur.code)
     return assembler(noeud, lignes)
+
+
+def inventaire_stockage_invite_proxmox(vmid: int) -> dict:
+    """Lit exclusivement la configuration courante d'un invité visible."""
+    valider_vmid(vmid)
+    # Le module réseau importe la configuration de l'agent. Le charger après validation.
+    from labpilot.reseau.reseau_proxmox import _resoudre_invite
+
+    cible = None
+    try:
+        transport = _transport()
+        lignes = transport.lire_donnees("/api2/json/cluster/resources?type=vm", methode="GET")
+        erreur = valider_inventaire(lignes)
+        if erreur:
+            return assembler_invite(vmid, erreur=erreur)
+        try:
+            cible = _resoudre_invite(vmid, lignes)
+        except (RuntimeError, ValueError):
+            return assembler_invite(vmid, erreur="invite_non_resolu")
+        if not NOEUD.accepte(cible.noeud):
+            return assembler_invite(vmid, erreur="structure_invalide")
+        configuration = transport.lire_donnees(f"{cible.chemin}/config?current=1", methode="GET")
+    except ErreurProxmox as erreur:
+        return assembler_invite(vmid, cible, erreur=erreur.code)
+    return assembler_invite(vmid, cible, configuration)
