@@ -115,7 +115,10 @@ En cas d'exécution accidentelle hors périmètre, appliquer immédiatement les 
 - Maintenir le README cohérent avec les fonctionnalités développées.
 - Documenter les décisions techniques importantes.
 - Signaler les limitations connues.
-- Ne pas déclarer une phase terminée sans validation de l'utilisateur.
+- La roadmap de `README.md` est la référence officielle de l'avancement du projet.
+- Y détailler tout chantier décomposé en sous-étapes validées, sans dupliquer la documentation technique.
+- Distinguer le développement, les tests automatisés et la qualification sur les équipements réels.
+- À chaque clôture de phase ou de sous-étape, mettre à jour les cases d'avancement après validation humaine.
 
 ## Rapport de fin de tâche
 

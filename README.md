@@ -1975,6 +1975,16 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
 - [x] Ajouter des outils réseau.
 - [ ] Valider les outils réseau sur les équipements réels et avec Ollama réel, après autorisation.
 - [ ] Ajouter des outils de stockage.
+  - [x] 3.4.1 — Contrats communs.
+  - [x] 3.4.2 — Stockage Linux local.
+  - [x] 3.4.3 — Stockages Proxmox.
+  - [x] 3.4.4 — Volumes VM et LXC.
+  - [x] 3.4.5 — TrueNAS.
+  - [ ] 3.4.6 — Proxmox Backup Server.
+  - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.
+  - [ ] 3.4.8 — Documentation, audit et validation globale.
+  - [ ] 3.4.9 — Clôture Git et intégration dans main.
+- [ ] Valider les outils de stockage sur les équipements réels et avec Ollama réel, après autorisation.
 - [ ] Ajouter des outils de supervision.
 - [ ] Améliorer les rapports d'état.
 
