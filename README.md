@@ -1916,6 +1916,41 @@ preuves affichées ne change pas cette liste. Les exécutions sans candidat
 restent séparées dans `analyse.historique.non_attribuables`. Une incohérence
 interne détectée au contrôle de sortie lève une `RuntimeError`.
 
+### Transport HTTPS Proxmox Backup Server
+
+`labpilot.stockage.pbs.TransportPBS` est indépendant du client Proxmox VE.
+Il n’effectue aucune requête à l’import ou à la construction. Seul l’appel
+explicite à `lire_donnees("/api2/json/version")` est autorisé à ce stade.
+Cette [route de version PBS](https://github.com/proxmox/proxmox-backup/blob/master/src/api2/version.rs)
+ne qualifie pas les droits sur les sauvegardes. Aucun collecteur PBS ni outil
+du catalogue ne l’appelle.
+
+Le constructeur reçoit uniquement des arguments nommés. L’appelant fournit
+`identite` (libellé stable propre au serveur), `url` (origine HTTPS seule,
+port 8007 par défaut), `token_id` et `token_secret`. L’identité publique
+`identite_serveur` est une empreinte SHA-256 du libellé, de l’hôte normalisé
+et du port. Une rotation de jeton la conserve. Un changement d’adresse ou
+de libellé la modifie. Il appartient à l’appelant de distinguer deux serveurs
+successifs à la même adresse.
+
+Réserver les secrets réels au fichier `.env` protégé hors environnement Codex.
+Le transport ne le charge pas lui-même. Il utilise le
+[format PBSAPIToken](https://github.com/proxmox/proxmox-backup/blob/master/pbs-client/src/http_client.rs#L594-L599)
+avec un jeton PBS dédié. Les paramètres PVE ne sont pas repris.
+La connexion directe ignore les proxys d’environnement et refuse les
+redirections. TLS vérifie le certificat et le nom DNS ou l’adresse IP.
+L’argument facultatif `ca` désigne un fichier de confiance dédié qui remplace
+les autorités système. Aucun mode sans validation n’est proposé.
+
+Une instance est destinée à une séquence de 32 GET au maximum, échecs compris,
+sans relance. Le budget partagé limite chaque corps à 8 Mio et le cumul à
+32 Mio avant décodage JSON strict. Sans longueur annoncée, un corps atteignant
+exactement le plafond est refusé pour éviter toute lecture supplémentaire.
+Le délai par opération réseau est limité à 10 s. Le budget monotone de 60 s,
+démarré à la construction, est coopératif et ne peut pas interrompre une
+résolution DNS déjà en cours. Les erreurs `ErreurPBS` exposent un code local
+sans en-têtes, corps HTTP ni message distant.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -2252,6 +2287,7 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
       - [x] 3.4.6.3-C — Moteur d’analyse déterministe.
       - [x] 3.4.6.3-D — Assemblage et validation globale.
     - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
+      - [x] 3.4.6.4-A — Transport HTTPS sécurisé PBS.
     - [ ] 3.4.6.5 — Tests et validation.
   - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.
   - [ ] 3.4.8 — Documentation, audit et validation globale.
