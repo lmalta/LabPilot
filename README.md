@@ -1772,6 +1772,68 @@ la cohérence des diagnostics avec la couverture. Une incohérence interne lève
 une `RuntimeError` sans données brutes. Les erreurs de collecte Proxmox restent
 des résultats structurés avec diagnostics.
 
+### Historique des exécutions de sauvegarde Proxmox VE
+
+`labpilot.stockage.proxmox.historique_sauvegardes_proxmox(since, until)`
+exige deux secondes Unix entières, positives ou nulles, inférieures à 2⁵³,
+avec `since <= until`. La fenêtre fixe porte sur le **début** des exécutions,
+bornes incluses. Une fin peut dépasser la fenêtre.
+
+Après un GET de découverte sur `/api2/json/nodes`, le collecteur lit uniquement
+`GET /api2/json/nodes/{node}/tasks` avec `typefilter=vzdump`, `source=all`,
+`since`, `until`, `start` et `limit=100`. Aucun filtre par VMID ou erreur,
+aucune lecture des journaux. Selon la [liste des tâches PVE](https://github.com/proxmox/pve-manager/blob/master/PVE/API2/Tasks.pm#L35-L245),
+`Sys.Audit` sur `/nodes/{node}` donne accès aux tâches des autres utilisateurs.
+Sans ce privilège, un jeton voit ses propres tâches et un utilisateur voit
+les siennes et celles de ses jetons. La rétention des index PVE limite aussi
+les résultats. Une liste vide ne prouve aucune absence réelle d’exécution.
+
+| Portée | Limites |
+| --- | --- |
+| Découverte séparée | 1 GET, 8 Mio, 10 s, 256 premières entrées |
+| Historique | 32 GET, 3 200 observations, 8 Mio par réponse et 32 Mio cumulés |
+| Nœud en ligne | 5 pages de 100 observations au maximum |
+| Ensemble | 60 s coopératives, découverte comprise, 10 s par opération réseau |
+
+Les nœuds sont consultés par ordre alphabétique, une page par tour. Seule
+une page courte confirme la fin visible. Une page pleine sans possibilité
+de poursuivre limite la couverture. Les décalages de pagination peuvent
+produire des doublons ou des omissions si les index changent pendant la lecture.
+La déduplication porte sur les lignes examinées. L’identité est un SHA-256 de
+l’UPID contextualisé par le nœud et le libellé de cluster configuré, sans
+garantie d’unicité entre installations. Les observations contradictoires
+d’une même identité sont écartées.
+
+Le résultat fournit la fenêtre, les instants UTC, la couverture globale et par
+nœud, les compteurs, les diagnostics et les limites. Un recul d’horloge est
+signalé. Le champ `exploitabilite` décrit les pages reçues globalement et
+pour chaque nœud. La colonne `executions` concerne le résultat global.
+
+| `exploitabilite` | Observations | `executions` |
+| --- | --- | --- |
+| `aucune_page` | Aucune page valide reçue | `null` |
+| `vide` | Au moins une page valide, aucune ligne examinée | `[]` |
+| `tout_rejete` | Des lignes examinées, toutes rejetées | `null` |
+| `exploitable` | Au moins une exécution retenue | Liste non vide |
+
+Un rejet intégral rend la couverture inconnue, même si un autre nœud a
+renvoyé une page vide. Les observations valides restent disponibles en cas
+d’erreur partielle. Un contrat interne incohérent lève une `RuntimeError`.
+
+Chaque exécution conserve l’identité pseudonymisée, le nœud, le type, un
+VMID candidat éventuel, le début, la fin éventuelle et le résultat.
+Les [statuts PVE](https://github.com/proxmox/pve-common/blob/master/src/PVE/UPID.pm#L64-L98)
+sont normalisés en `succes`, `avertissement`, `echec`, `en_cours` ou
+`indeterminee`. Le champ `motif` vaut `null` pour les quatre premiers résultats.
+Pour une exécution indéterminée, il distingue un statut inconnu, une erreur
+de lecture du statut, un avertissement mal formé, une fin invalide ou une
+contradiction entre statut et fin. Par prudence, LabPilot écarte des échecs
+les erreurs de lecture et les formes invalides du marqueur `WARNINGS`.
+Proxmox transmet aussi des erreurs terminales en texte libre sans préfixe
+obligatoire. Ce texte est classé en échec avec une fin valide et jamais restitué.
+Un échec groupé ne démontre aucun échec individuel. Ni le VMID candidat ni
+l’horaire ne prouvent un lien avec une tâche programmée ou une archive.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -2103,6 +2165,8 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
     - [x] 3.4.6.1 — Inventaire des tâches de sauvegarde Proxmox VE.
     - [x] 3.4.6.2 — Inventaire des sauvegardes existantes.
     - [ ] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
+      - [x] 3.4.6.3-A — Inventaire des VM et CT Proxmox VE pour l’analyse des sauvegardes.
+      - [x] 3.4.6.3-B — Collecte de l’historique des exécutions de sauvegarde Proxmox VE.
     - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
     - [ ] 3.4.6.5 — Tests et validation.
   - [ ] 3.4.7 — Intégration au catalogue Python et TypeScript.
