@@ -5,7 +5,8 @@ import os
 import ssl
 import urllib.error
 import urllib.request
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
+from time import monotonic
 from typing import NoReturn
 from urllib.parse import urlsplit
 
@@ -26,6 +27,7 @@ _MESSAGES = {
     "http": "Erreur HTTP lors de la consultation de Proxmox.",
     "json_invalide": "Réponse JSON Proxmox invalide.",
     "structure_invalide": "Structure de réponse Proxmox invalide.",
+    "limite_collecte": "Budget de collecte Proxmox épuisé.",
 }
 
 
@@ -51,6 +53,66 @@ class _RefuserRedirections(urllib.request.HTTPRedirectHandler):
         _lever_erreur("redirection")
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _objet_unique(paires):
+    objet = {}
+    for cle, valeur in paires:
+        if cle in objet:
+            raise ValueError("Clé JSON dupliquée.")
+        objet[cle] = valeur
+    return objet
+
+
+class BudgetHTTP:
+    """Budget partagé entre appels séquentiels, en octets de corps HTTP lus."""
+
+    def __init__(self, *, par_reponse: int, total: int, secondes: int):
+        if any(type(n) is not int or n <= 0 for n in (par_reponse, total, secondes)):
+            raise ValueError("Budget HTTP invalide.")
+        self.par_reponse = par_reponse
+        self.restant = total
+        self.fin = monotonic() + secondes
+
+    def delai(self):
+        reste = self.fin - monotonic()
+        if reste <= 0 or self.restant <= 0:
+            _lever_erreur("limite_collecte")
+        return min(10, reste)
+
+    def expire(self):
+        return monotonic() >= self.fin
+
+    def lire(self, reponse):
+        limite = min(self.par_reponse, self.restant)
+        taille = reponse.headers.get("Content-Length")
+        if taille is not None:
+            if not taille.isascii() or not taille.isdecimal():
+                _lever_erreur("structure_invalide")
+            taille = int(taille)
+            if taille > limite:
+                _lever_erreur("limite_collecte")
+        corps = bytearray()
+        attendu = taille if taille is not None else limite
+        while len(corps) < attendu:
+            self.delai()
+            try:
+                bloc = reponse.read1(min(65536, attendu - len(corps)))
+            except IncompleteRead as erreur:
+                self.restant -= len(erreur.partial)
+                raise
+            if not bloc:
+                break
+            self.restant -= len(bloc)
+            corps.extend(bloc)
+        # Sans longueur connue, ne pas dépasser le plafond pour sonder la fin.
+        if len(corps) == limite and taille is None:
+            _lever_erreur("limite_collecte")
+        if taille is not None and len(corps) != taille:
+            _lever_erreur("structure_invalide")
+        if self.expire():
+            _lever_erreur("limite_collecte")
+        return corps
 
 
 class TransportProxmox:
@@ -96,17 +158,22 @@ class TransportProxmox:
             _RefuserRedirections(),
         )
 
-    def lire_donnees(self, chemin: str, *, donnees: bytes | None = None, methode: str = "GET"):
+    def lire_donnees(self, chemin: str, *, donnees: bytes | None = None, methode: str = "GET",
+                     budget: BudgetHTTP | None = None):
         try:
             requete = urllib.request.Request(
                 f"{self._url}{chemin}", data=donnees, headers=self._en_tetes, method=methode
             )
-            with self._opener.open(requete, timeout=10) as reponse:
-                contenu = json.load(
-                    reponse,
-                    parse_constant=refuser_constante,
-                    parse_float=lire_flottant_fini,
-                )
+            with self._opener.open(requete, timeout=budget.delai() if budget else 10) as reponse:
+                options = dict(parse_constant=refuser_constante, parse_float=lire_flottant_fini)
+                if budget is None:
+                    contenu = json.load(reponse, **options)
+                else:
+                    if reponse.getcode() != 200:
+                        _lever_erreur("http")
+                    contenu = json.loads(budget.lire(reponse), object_pairs_hook=_objet_unique, **options)
+                    if budget.expire():
+                        _lever_erreur("limite_collecte")
         except urllib.error.HTTPError as erreur:
             erreur.close()
             if 300 <= erreur.code < 400:

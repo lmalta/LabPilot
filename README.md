@@ -1675,6 +1675,59 @@ Après décodage HTTP, LabPilot accepte au plus 256 tâches, 4 096 VMID par
 liste et 128 caractères par expression de calendrier. Aucun inventaire des
 invités ou des archives n’est déclenché. Fonction Python hors catalogue.
 
+### Inventaire des sauvegardes visibles depuis Proxmox VE
+
+`labpilot.stockage.proxmox.inventaire_sauvegardes_proxmox()` est hors catalogue.
+Par défaut, deux GET au maximum découvrent les stockages et les nœuds
+(`/storage`, `/nodes`). La section `destinations` regroupe par stockage les
+consultations et les motifs de non-consultation par nœud. La section
+`sauvegardes` reste indisponible sans lecture réussie du contenu.
+
+**Autorisation explicite requise.** Seul `autoriser_activation_stockage=True`
+permet le [GET de contenu](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Content.pm#L20-L187)
+`/api2/json/nodes/{node}/storage/{storage}/content?content=backup`.
+[Proxmox peut activer le stockage](https://github.com/proxmox/pve-storage/blob/master/src/PVE/Storage.pm#L1288-L1372),
+monter un partage, créer des répertoires ou contacter PBS. LabPilot utilise
+uniquement le transport HTTPS de PVE et ne se connecte jamais directement à PBS.
+
+La route exige `Datastore.Audit` ou `Datastore.AllocateSpace` sur
+`/storage/{storage}`. Le [filtrage par volume](https://github.com/proxmox/pve-storage/blob/master/src/PVE/Storage.pm#L636-L681)
+peut ensuite masquer silencieusement des archives. Pour une sauvegarde avec
+propriétaire, il vérifie normalement `Datastore.AllocateSpace` sur ce stockage
+et `VM.Backup` sur `/vms/{vmid}`. Le privilège plus large `Datastore.Allocate`
+dispense de ce second contrôle. Aucune permission n’est modifiée.
+**Une liste vide signifie uniquement qu’aucune archive n’est visible dans la
+réponse.** Toute couverture est limitée à la visibilité du compte.
+
+Les stockages locaux sont interrogés par nœud éligible. Un stockage partagé
+confirmé est consulté une fois, avec un seul repli possible après une erreur
+de connexion ou un délai dépassé. Les empreintes SHA-256 ont une portée
+limitée au cluster configuré. Le libellé fixe `cluster_proxmox` est commun
+à toutes les installations. Deux clusters peuvent donc produire les mêmes
+identifiants pour un même stockage et, pour les archives, un même `volid`
+et un même nœud (nœud omis si le partage est confirmé). Ne pas rapprocher
+les inventaires de clusters différents sur ce seul critère.
+Les alias restent distincts. Les références brutes, chemins, notes, UPID et empreintes de
+chiffrement sont exclus. Les tailles rapportées et approximatives sont des
+chaînes décimales en octets, sans somme ni estimation d’occupation physique.
+Si les deux tailles sont présentes, chacune est validée indépendamment.
+Une [taille PBS de 1 octet](https://github.com/proxmox/pve-storage/blob/master/src/PVE/Storage/PBSPlugin.pm#L715-L763)
+reste inconnue car cette valeur peut remplacer une taille absente.
+
+Limites par inventaire, sans pagination serveur :
+
+- 256 nœuds, 1 024 stockages, 32 GET de contenu, échecs et replis compris.
+- 2 000 lignes par destination interrogée, 10 000 au total, rejets compris.
+  Seules les lignes examinées participent à la déduplication et au décompte
+  des rejets. En cas de troncature, l’unicité sur la réponse entière reste
+  inconnue. Les `volid` sont limités à 1 024 caractères.
+- 8 Mio par réponse et 32 Mio cumulés de corps HTTP lus avant décodage,
+  y compris les lectures rejetées. À la limite exacte sans longueur annoncée,
+  la réponse est refusée par précaution.
+- 10 s maximum par opération réseau et budget coopératif de 60 s sur horloge
+  monotone. Les contrôles entre opérations ne garantissent pas l’interruption
+  d’un appel bloquant à l’échéance. Les observations déjà obtenues sont conservées.
+
 ### Stockage TrueNAS SCALE en lecture seule
 
 `labpilot.stockage.truenas.etat_stockage_truenas()` est accessible en Python,
@@ -2004,7 +2057,7 @@ Les cases cochées correspondent aux fonctionnalités déjà implémentées selo
   - [x] 3.4.5 — TrueNAS.
   - [ ] 3.4.6 — Supervision des sauvegardes.
     - [x] 3.4.6.1 — Inventaire des tâches de sauvegarde Proxmox VE.
-    - [ ] 3.4.6.2 — Inventaire des sauvegardes existantes.
+    - [x] 3.4.6.2 — Inventaire des sauvegardes existantes.
     - [ ] 3.4.6.3 — Analyse de la couverture, de l'ancienneté et des échecs.
     - [ ] 3.4.6.4 — Connecteur Proxmox Backup Server.
     - [ ] 3.4.6.5 — Tests et validation.
